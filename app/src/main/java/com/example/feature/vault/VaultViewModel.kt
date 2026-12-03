@@ -104,6 +104,8 @@ class VaultViewModel(
 
     val autoLockRemainingSeconds: StateFlow<Int?> = autoLockManager.remainingSeconds
 
+    val autoLockPaused: StateFlow<Boolean> = autoLockManager.isPaused
+
     val epochSeconds: StateFlow<Long> = flow {
         while (true) {
             emit(System.currentTimeMillis() / 1000L)
@@ -135,6 +137,10 @@ class VaultViewModel(
 
     fun endExternalFlow() {
         autoLockManager.endExternalFlow()
+    }
+
+    fun setAutoLockPaused(paused: Boolean) {
+        autoLockManager.setPaused(paused)
     }
 
     fun setSearchQuery(query: String) {

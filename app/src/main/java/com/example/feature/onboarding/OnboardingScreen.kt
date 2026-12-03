@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -115,6 +116,7 @@ fun OnboardingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 24.dp),
@@ -427,6 +429,7 @@ fun OnboardingScreen(
                                 onClick = {
                                     val activity = context as? FragmentActivity ?: return@Button
                                     viewModel.prepareBiometricEncryptCipher().onSuccess { cipher ->
+                                        viewModel.beginExternalFlow()
                                         BiometricPromptHelper.authenticateWithCipher(
                                             activity = activity,
                                             cipher = cipher,
@@ -434,11 +437,15 @@ fun OnboardingScreen(
                                             subtitle = "Verify biometrics to make it your primary unlock",
                                             negativeButtonText = "Cancel",
                                             onSuccess = { authedCipher ->
+                                                viewModel.endExternalFlow()
                                                 viewModel.enrollBiometrics(authedCipher)
                                                 biometricEnrolled = true
                                                 localError = null
                                             },
-                                            onError = { localError = it }
+                                            onError = {
+                                                viewModel.endExternalFlow()
+                                                localError = it
+                                            }
                                         )
                                     }.onFailure {
                                         localError = it.message

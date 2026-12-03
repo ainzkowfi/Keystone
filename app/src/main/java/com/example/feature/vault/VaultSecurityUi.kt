@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -100,28 +101,31 @@ fun HackerAsciiCipherText(
 fun AutoLockTimerChip(
     remainingSeconds: Int?,
     onResetClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isPaused: Boolean = false
 ) {
     val view = LocalView.current
-    val label = if (remainingSeconds == null) {
-        "ON EXIT"
-    } else {
-        val mins = remainingSeconds / 60
-        val secs = remainingSeconds % 60
-        "%d:%02d".format(mins, secs)
+    val label = when {
+        isPaused -> "PAUSED"
+        remainingSeconds == null -> "ON EXIT"
+        else -> {
+            val mins = remainingSeconds / 60
+            val secs = remainingSeconds % 60
+            "%d:%02d".format(mins, secs)
+        }
     }
 
-    val isUrgent = remainingSeconds != null && remainingSeconds <= 10
+    val isUrgent = !isPaused && remainingSeconds != null && remainingSeconds <= 10
     Surface(
         onClick = {
             TerminalHaptics.tick(view)
             onResetClick()
         },
         shape = CircleShape,
-        color = if (isUrgent) {
-            MaterialTheme.colorScheme.tertiaryContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant
+        color = when {
+            isPaused -> MaterialTheme.colorScheme.secondaryContainer
+            isUrgent -> MaterialTheme.colorScheme.tertiaryContainer
+            else -> MaterialTheme.colorScheme.surfaceVariant
         },
         border = BorderStroke(
             width = 1.dp,
@@ -134,12 +138,12 @@ fun AutoLockTimerChip(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = Icons.Rounded.Timer,
-                contentDescription = "Auto-lock timer",
-                tint = if (isUrgent) {
-                    MaterialTheme.colorScheme.onTertiaryContainer
-                } else {
-                    MaterialTheme.colorScheme.primary
+                imageVector = if (isPaused) Icons.Rounded.Pause else Icons.Rounded.Timer,
+                contentDescription = if (isPaused) "Auto-lock timer paused" else "Auto-lock timer",
+                tint = when {
+                    isPaused -> MaterialTheme.colorScheme.onSecondaryContainer
+                    isUrgent -> MaterialTheme.colorScheme.onTertiaryContainer
+                    else -> MaterialTheme.colorScheme.primary
                 },
                 modifier = Modifier.size(14.dp)
             )
@@ -147,10 +151,10 @@ fun AutoLockTimerChip(
             Text(
                 text = label,
                 style = MonospaceTerminalLabelStyle,
-                color = if (isUrgent) {
-                    MaterialTheme.colorScheme.onTertiaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurface
+                color = when {
+                    isPaused -> MaterialTheme.colorScheme.onSecondaryContainer
+                    isUrgent -> MaterialTheme.colorScheme.onTertiaryContainer
+                    else -> MaterialTheme.colorScheme.onSurface
                 }
             )
         }

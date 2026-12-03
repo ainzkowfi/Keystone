@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -134,33 +135,36 @@ fun VaultListScreen(
             )
         },
         floatingActionButton = {
-            with(sharedTransitionScope) {
-                val fabBoundsModifier = if (reduceMotion) {
-                    Modifier
-                } else {
-                    Modifier.sharedBounds(
-                        sharedContentState = rememberSharedContentState(key = "add_entry_fab"),
-                        animatedVisibilityScope = animatedVisibilityScope,
-                        resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds,
-                        boundsTransform = { _, _ ->
-                            tween(durationMillis = 280, easing = FastOutSlowInEasing)
-                        }
-                    )
-                }
-                FloatingActionButton(
-                    onClick = {
-                        TerminalHaptics.tick(view)
-                        onAddClick()
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    modifier = fabBoundsModifier.testTag("add_entry_fab")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = "Add entry"
-                    )
+            val showEmptyAddCard = entries.isEmpty() && searchQuery.isBlank() && selectedFilter == VaultCategoryFilter.ALL
+            if (!showEmptyAddCard) {
+                with(sharedTransitionScope) {
+                    val fabBoundsModifier = if (reduceMotion) {
+                        Modifier
+                    } else {
+                        Modifier.sharedBounds(
+                            sharedContentState = rememberSharedContentState(key = "add_entry_fab"),
+                            animatedVisibilityScope = animatedVisibilityScope,
+                            resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds,
+                            boundsTransform = { _, _ ->
+                                tween(durationMillis = 280, easing = FastOutSlowInEasing)
+                            }
+                        )
+                    }
+                    FloatingActionButton(
+                        onClick = {
+                            TerminalHaptics.tick(view)
+                            onAddClick()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        modifier = fabBoundsModifier.testTag("add_entry_fab")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "Add entry"
+                        )
+                    }
                 }
             }
         }
@@ -169,6 +173,7 @@ fun VaultListScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
                 .widthIn(max = 720.dp)
         ) {
             OutlinedTextField(

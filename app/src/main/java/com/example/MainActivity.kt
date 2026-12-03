@@ -19,12 +19,13 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Key
@@ -225,6 +226,7 @@ private fun UnlockedVaultShell(viewModel: VaultViewModel) {
     val generatedPassword by viewModel.generatedPassword.collectAsStateWithLifecycle()
     val clipboardCountdown by viewModel.clipboardCountdown.collectAsStateWithLifecycle()
     val autoLockRemainingSeconds by viewModel.autoLockRemainingSeconds.collectAsStateWithLifecycle()
+    val autoLockPaused by viewModel.autoLockPaused.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val benchmarkResult by viewModel.benchmarkResult.collectAsStateWithLifecycle()
     val requireBiometricForActions = slotMetadata?.requireBiometricForActions ?: true
@@ -267,11 +269,20 @@ private fun UnlockedVaultShell(viewModel: VaultViewModel) {
             }
     ) {
         val useRail = maxWidth >= 600.dp
+        val showBottomNavBar = !useRail && showChromeNavigation
 
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = {
-                SnackbarHost(hostState = snackbarHostState) { data ->
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = if (!showBottomNavBar && clipboardCountdown == null) {
+                        Modifier.navigationBarsPadding().imePadding()
+                    } else {
+                        Modifier
+                    }
+                ) { data ->
                     Snackbar(
                         snackbarData = data,
                         containerColor = MaterialTheme.colorScheme.onBackground,
@@ -295,7 +306,11 @@ private fun UnlockedVaultShell(viewModel: VaultViewModel) {
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(if (!showBottomNavBar) Modifier.navigationBarsPadding() else Modifier)
+                            ) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -330,11 +345,10 @@ private fun UnlockedVaultShell(viewModel: VaultViewModel) {
                         }
                     }
 
-                    if (!useRail && showChromeNavigation) {
+                    if (showBottomNavBar) {
                         HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
                         NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)
+                            containerColor = MaterialTheme.colorScheme.surface
                         ) {
                             val navColors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = MaterialTheme.colorScheme.primary,
@@ -403,6 +417,7 @@ private fun UnlockedVaultShell(viewModel: VaultViewModel) {
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(outerPadding)
+                    .consumeWindowInsets(outerPadding)
             ) {
                 if (useRail && showChromeNavigation) {
                     val railColors = NavigationRailItemDefaults.colors(
@@ -505,11 +520,18 @@ private fun UnlockedVaultShell(viewModel: VaultViewModel) {
                                 val existing = route.entryId?.let { id ->
                                     entries.firstOrNull { it.id == id } ?: viewModel.getEntrySnapshot(id)
                                 }
+                                DisposableEffect(Unit) {
+                                    viewModel.setAutoLockPaused(true)
+                                    onDispose {
+                                        viewModel.setAutoLockPaused(false)
+                                    }
+                                }
                                 AddEditEntryScreen(
                                     existingEntry = existing,
                                     generatorOptions = generatorOptions,
                                     generatedPassword = generatedPassword,
                                     autoLockRemainingSeconds = autoLockRemainingSeconds,
+                                    autoLockPaused = autoLockPaused,
                                     sharedTransitionScope = this@SharedTransitionLayout,
                                     animatedVisibilityScope = this@composable,
                                     onResetTimer = viewModel::resetAutoLockTimer,

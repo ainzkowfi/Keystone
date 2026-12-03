@@ -162,12 +162,18 @@ class KeystoneAutofillService : AutofillService() {
 
                 val now = System.currentTimeMillis()
                 val updatedEntry = if (existing != null) {
+                    val mergedPackages = VaultEntryEntity.joinCommaList(
+                        existing.linkedPackages() + listOfNotNull(targetPackage.takeIf { it.isNotBlank() })
+                    )
+                    val mergedCerts = VaultEntryEntity.joinCommaList(
+                        existing.linkedSigningCerts() + listOfNotNull(signingCert.takeIf { it.isNotBlank() })
+                    )
                     existing.copy(
                         username = extracted.username.ifBlank { existing.username },
                         password = extracted.password.ifBlank { existing.password },
                         webDomain = domain.ifBlank { existing.webDomain },
-                        appPackageName = targetPackage.ifBlank { existing.appPackageName },
-                        appSigningCertSha256 = signingCert.ifBlank { existing.appSigningCertSha256 },
+                        appPackageName = mergedPackages,
+                        appSigningCertSha256 = mergedCerts,
                         updatedAt = now
                     )
                 } else {

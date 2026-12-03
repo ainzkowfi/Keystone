@@ -200,10 +200,16 @@ class VaultRepository(
         val cleanPkg = packageName?.trim().orEmpty()
         val cleanCert = signingCertSha256?.trim().orEmpty()
 
+        val updatedPackages = VaultEntryEntity.joinCommaList(
+            entry.linkedPackages() + listOfNotNull(cleanPkg.takeIf { it.isNotBlank() })
+        )
+        val updatedCerts = VaultEntryEntity.joinCommaList(
+            entry.linkedSigningCerts() + listOfNotNull(cleanCert.takeIf { it.isNotBlank() })
+        )
         val updated = entry.copy(
             webDomain = entry.webDomain.ifBlank { cleanDomain },
-            appPackageName = entry.appPackageName.ifBlank { cleanPkg },
-            appSigningCertSha256 = if (entry.appPackageName.isBlank()) cleanCert else entry.appSigningCertSha256,
+            appPackageName = updatedPackages,
+            appSigningCertSha256 = updatedCerts,
             lastUsedAt = System.currentTimeMillis(),
             updatedAt = System.currentTimeMillis()
         )
@@ -250,10 +256,15 @@ class VaultRepository(
             val entryDomain = normalizeDomain(entry.webDomain)
             val webMatch = normalizedWebHost.isNotBlank() && entryDomain.isNotBlank() &&
                 domainsMatch(entryDomain, normalizedWebHost)
+            val entryPackages = entry.linkedPackages()
+            val entryCerts = entry.linkedSigningCerts()
+            val certMatches = entryCerts.isEmpty() ||
+                signingCertSha256.isNullOrBlank() ||
+                entryPackages.size > entryCerts.size ||
+                entryCerts.any { it.equals(signingCertSha256, ignoreCase = true) }
             val appMatch = !packageName.isNullOrBlank() &&
-                entry.appPackageName == packageName &&
-                (entry.appSigningCertSha256.isBlank() || signingCertSha256.isNullOrBlank() ||
-                    entry.appSigningCertSha256.equals(signingCertSha256, ignoreCase = true))
+                entryPackages.any { it == packageName.trim() } &&
+                certMatches
             val aliasMatch = entryDomain.isNotBlank() && entryDomain in aliasedDomains
             webMatch || appMatch || aliasMatch
         }.sortedWith(

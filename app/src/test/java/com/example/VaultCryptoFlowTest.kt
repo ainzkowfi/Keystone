@@ -158,4 +158,26 @@ class VaultCryptoFlowTest {
         }
         assertTrue(invalidFormatRejected)
     }
+
+    @Test
+    fun `multi android package list parses deduplicates and roundtrips through backup`() {
+        val joined = VaultEntryEntity.joinCommaList(
+            listOf(" com.example.app ", "com.example.app.beta", "com.example.app", "")
+        )
+        assertEquals("com.example.app, com.example.app.beta", joined)
+
+        val entry = VaultEntryEntity(
+            type = VaultEntryType.LOGIN.name,
+            title = "Example",
+            username = "user",
+            password = "pw",
+            appPackageName = "com.example.app; com.example.app.beta\ncom.example.app"
+        )
+        assertEquals(listOf("com.example.app", "com.example.app.beta"), entry.linkedPackages())
+
+        val payload = VaultBackupPayload(exportedAtMillis = 1L, entries = listOf(entry))
+        val json = kotlinx.serialization.json.Json.encodeToString(VaultBackupPayload.serializer(), payload)
+        val decoded = kotlinx.serialization.json.Json.decodeFromString(VaultBackupPayload.serializer(), json)
+        assertEquals(listOf("com.example.app", "com.example.app.beta"), decoded.entries.single().linkedPackages())
+    }
 }

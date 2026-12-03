@@ -56,6 +56,24 @@ data class VaultEntryEntity(
     fun hasTotp(): Boolean = totpSecret.isNotBlank()
     fun hasPasskey(): Boolean = passkeyCredentialId.isNotBlank() && passkeyPrivateKeyDerB64.isNotBlank()
     fun hasSecret(): Boolean = secretValue.isNotBlank()
+
+    fun linkedPackages(): List<String> = parseCommaList(appPackageName)
+
+    fun linkedSigningCerts(): List<String> = parseCommaList(appSigningCertSha256)
+
+    companion object {
+        fun parseCommaList(raw: String): List<String> =
+            raw.split(',', '\n', ';')
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+
+        fun joinCommaList(items: Iterable<String>): String =
+            items.map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .joinToString(", ")
+    }
 }
 
 @Serializable

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -206,6 +207,7 @@ fun EntryDetailScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
+                        .consumeWindowInsets(innerPadding)
                         .padding(24.dp),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -223,6 +225,7 @@ fun EntryDetailScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 12.dp)
                     .widthIn(max = 720.dp),
@@ -539,9 +542,10 @@ fun EntryDetailScreen(
                     }
                 }
 
+                val linkedApps = entry.linkedPackages()
                 val hasMetadataCard = entry.hasPasskey() ||
                     entry.webDomain.isNotBlank() ||
-                    entry.appPackageName.isNotBlank()
+                    linkedApps.isNotEmpty()
 
                 if (hasMetadataCard) {
                     DetailCardPanel {
@@ -583,14 +587,23 @@ fun EntryDetailScreen(
                             needsDivider = true
                         }
 
-                        if (entry.appPackageName.isNotBlank()) {
+                        if (linkedApps.isNotEmpty()) {
                             if (needsDivider) DetailCardDivider()
                             ListItem(
                                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                                 overlineContent = {
-                                    Text("ANDROID APP", style = MonospaceTerminalLabelStyle)
+                                    Text(
+                                        text = if (linkedApps.size == 1) "ANDROID APP" else "ANDROID APPS (${linkedApps.size})",
+                                        style = MonospaceTerminalLabelStyle
+                                    )
                                 },
-                                headlineContent = { Text(entry.appPackageName) },
+                                headlineContent = {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        linkedApps.forEach { pkg ->
+                                            Text(text = pkg, style = MonospacePasswordStyle)
+                                        }
+                                    }
+                                },
                                 supportingContent = {
                                     if (entry.appSigningCertSha256.isNotBlank()) {
                                         Text(
@@ -677,6 +690,7 @@ fun EntryDetailScreen(
     }
 
     if (showAliasDialog && entry != null) {
+        val linkedApps = entry.linkedPackages()
         var aliasDomain by remember { mutableStateOf(entry.webDomain) }
         AlertDialog(
             onDismissRequest = { showAliasDialog = false },
@@ -686,7 +700,7 @@ fun EntryDetailScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Allow ${entry.appPackageName} to match credentials for this website domain offline.",
+                        "Allow ${linkedApps.joinToString(", ")} to match credentials for this website domain offline.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -711,7 +725,11 @@ fun EntryDetailScreen(
                 Button(
                     shape = RoundedCornerShape(8.dp),
                     onClick = {
-                        onLinkDomainAlias(entry.appPackageName, entry.appSigningCertSha256, aliasDomain)
+                        val certs = entry.linkedSigningCerts()
+                        linkedApps.forEachIndexed { idx, pkg ->
+                            val cert = certs.getOrNull(idx).orEmpty()
+                            onLinkDomainAlias(pkg, cert, aliasDomain)
+                        }
                         showAliasDialog = false
                     }
                 ) {

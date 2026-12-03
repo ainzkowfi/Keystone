@@ -12,20 +12,25 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -35,7 +40,6 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -54,9 +58,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.crypto.PasswordOptions
 import com.example.core.crypto.TotpEngine
@@ -65,6 +71,7 @@ import com.example.core.vault.VaultEntryType
 import com.example.core.vault.VaultRepository
 import com.example.feature.generator.PasswordGeneratorSheet
 import com.example.ui.theme.MonospacePasswordStyle
+import com.example.ui.theme.MonospaceTerminalLabelStyle
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
 @Composable
@@ -73,6 +80,7 @@ fun AddEditEntryScreen(
     generatorOptions: PasswordOptions,
     generatedPassword: String,
     autoLockRemainingSeconds: Int?,
+    autoLockPaused: Boolean = true,
     sharedTransitionScope: SharedTransitionScope,
     animatedVisibilityScope: AnimatedVisibilityScope,
     onResetTimer: () -> Unit,
@@ -96,7 +104,10 @@ fun AddEditEntryScreen(
     }
     var secretValue by remember(existingEntry) { mutableStateOf(existingEntry?.secretValue.orEmpty()) }
     var webDomain by remember(existingEntry) { mutableStateOf(existingEntry?.webDomain.orEmpty()) }
-    var appPackageName by remember(existingEntry) { mutableStateOf(existingEntry?.appPackageName.orEmpty()) }
+    var appPackages by remember(existingEntry) {
+        mutableStateOf(existingEntry?.linkedPackages().orEmpty())
+    }
+    var newPackageInput by remember(existingEntry) { mutableStateOf("") }
     var totpInput by remember(existingEntry) { mutableStateOf(existingEntry?.totpSecret.orEmpty()) }
     var totpDigits by remember(existingEntry) { mutableStateOf(existingEntry?.totpDigits ?: 6) }
     var totpPeriod by remember(existingEntry) { mutableStateOf(existingEntry?.totpPeriod ?: 30) }
@@ -108,6 +119,14 @@ fun AddEditEntryScreen(
     var showSecret by remember { mutableStateOf(existingEntry == null) }
     var showGeneratorSheet by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
+
+    fun commitPendingPackage() {
+        val added = VaultEntryEntity.parseCommaList(newPackageInput)
+        if (added.isNotEmpty()) {
+            appPackages = (appPackages + added).distinct()
+            newPackageInput = ""
+        }
+    }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = MaterialTheme.colorScheme.primary,
@@ -158,6 +177,7 @@ fun AddEditEntryScreen(
                         AutoLockTimerChip(
                             remainingSeconds = autoLockRemainingSeconds,
                             onResetClick = onResetTimer,
+                            isPaused = autoLockPaused,
                             modifier = Modifier.padding(end = 8.dp)
                         )
                     }
@@ -168,6 +188,7 @@ fun AddEditEntryScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
                     .imePadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 12.dp)
@@ -271,29 +292,30 @@ fun AddEditEntryScreen(
                                 maxLines = 10,
                                 visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
                                 trailingIcon = {
-                                    IconButton(onClick = { showSecret = !showSecret }) {
-                                        Icon(
-                                            imageVector = if (showSecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                            contentDescription = if (showSecret) "Hide secret" else "Show secret"
-                                        )
+                                    Row {
+                                        IconButton(
+                                            onClick = { showGeneratorSheet = true },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("open_generator_sheet_button")
+                                        ) {
+                                            Icon(Icons.Rounded.AutoFixHigh, contentDescription = "Generate random key")
+                                        }
+                                        IconButton(
+                                            onClick = { showSecret = !showSecret },
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        ) {
+                                            Icon(
+                                                imageVector = if (showSecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                                contentDescription = if (showSecret) "Hide secret" else "Show secret"
+                                            )
+                                        }
                                     }
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("entry_secret_value_input")
                             )
-
-                            OutlinedButton(
-                                onClick = { showGeneratorSheet = true },
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                            ) {
-                                Icon(Icons.Rounded.AutoFixHigh, contentDescription = null)
-                                Text("Generate Random Key", modifier = Modifier.padding(start = 8.dp))
-                            }
                         } else if (entryType != VaultEntryType.NOTE) {
                             OutlinedTextField(
                                 value = username,
@@ -319,10 +341,18 @@ fun AddEditEntryScreen(
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                                 trailingIcon = {
                                     Row {
-                                        IconButton(onClick = { showGeneratorSheet = true }) {
+                                        IconButton(
+                                            onClick = { showGeneratorSheet = true },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("open_generator_sheet_button")
+                                        ) {
                                             Icon(Icons.Rounded.AutoFixHigh, contentDescription = "Generate password")
                                         }
-                                        IconButton(onClick = { showPassword = !showPassword }) {
+                                        IconButton(
+                                            onClick = { showPassword = !showPassword },
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        ) {
                                             Icon(
                                                 imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                                                 contentDescription = if (showPassword) "Hide password" else "Show password"
@@ -334,19 +364,6 @@ fun AddEditEntryScreen(
                                     .fillMaxWidth()
                                     .testTag("entry_password_input")
                             )
-
-                            OutlinedButton(
-                                onClick = { showGeneratorSheet = true },
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("open_generator_sheet_button")
-                            ) {
-                                Icon(Icons.Rounded.AutoFixHigh, contentDescription = null)
-                                Text("Generate Strong Password", modifier = Modifier.padding(start = 8.dp))
-                            }
 
                             OutlinedTextField(
                                 value = webDomain,
@@ -360,15 +377,94 @@ fun AddEditEntryScreen(
                                     .testTag("entry_domain_input")
                             )
 
-                            OutlinedTextField(
-                                value = appPackageName,
-                                onValueChange = { appPackageName = it },
-                                label = { Text("Android package (optional)") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(8.dp),
-                                colors = fieldColors,
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (appPackages.isNotEmpty()) {
+                                    Text(
+                                        text = "LINKED ANDROID APPS (${appPackages.size})",
+                                        style = MonospaceTerminalLabelStyle,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    appPackages.forEach { pkg ->
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.background,
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = pkg,
+                                                    style = MonospacePasswordStyle,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                IconButton(
+                                                    onClick = {
+                                                        TerminalHaptics.tick(view)
+                                                        appPackages = appPackages.filterNot { it == pkg }
+                                                    },
+                                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Close,
+                                                        contentDescription = "Remove $pkg",
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                OutlinedTextField(
+                                    value = newPackageInput,
+                                    onValueChange = { newPackageInput = it },
+                                    label = {
+                                        Text(
+                                            if (appPackages.isEmpty()) {
+                                                "Android app package (optional)"
+                                            } else {
+                                                "Add another Android app package"
+                                            }
+                                        )
+                                    },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(8.dp),
+                                    colors = fieldColors,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                    keyboardActions = KeyboardActions(
+                                        onDone = { commitPendingPackage() }
+                                    ),
+                                    trailingIcon = {
+                                        if (newPackageInput.isNotBlank()) {
+                                            IconButton(
+                                                onClick = {
+                                                    TerminalHaptics.tick(view)
+                                                    commitPendingPackage()
+                                                },
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("add_app_package_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Add,
+                                                    contentDescription = "Add Android package"
+                                                )
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("entry_app_package_input")
+                                )
+                            }
 
                             OutlinedTextField(
                                 value = totpInput,
@@ -461,6 +557,20 @@ fun AddEditEntryScreen(
                                 validationError = "Invalid Base32 TOTP secret or otpauth:// URI"
                             }
                             else -> {
+                                val finalPackages = (appPackages + VaultEntryEntity.parseCommaList(newPackageInput)).distinct()
+                                val origPackages = existingEntry?.linkedPackages().orEmpty()
+                                val origCerts = existingEntry?.linkedSigningCerts().orEmpty()
+                                val preservedCerts = when {
+                                    existingEntry == null -> ""
+                                    finalPackages == origPackages -> existingEntry.appSigningCertSha256
+                                    origCerts.size >= origPackages.size -> VaultEntryEntity.joinCommaList(
+                                        finalPackages.mapNotNull { pkg ->
+                                            val idx = origPackages.indexOf(pkg)
+                                            if (idx >= 0) origCerts.getOrNull(idx) else null
+                                        }
+                                    )
+                                    else -> ""
+                                }
                                 val now = System.currentTimeMillis()
                                 val saved = (existingEntry ?: VaultEntryEntity(
                                     type = entryType.name,
@@ -473,7 +583,8 @@ fun AddEditEntryScreen(
                                     secretValue = secretValue,
                                     secretCategory = if (entryType == VaultEntryType.SECRET) secretCategory.trim() else existingEntry?.secretCategory.orEmpty(),
                                     webDomain = VaultRepository.normalizeDomain(webDomain),
-                                    appPackageName = appPackageName.trim(),
+                                    appPackageName = VaultEntryEntity.joinCommaList(finalPackages),
+                                    appSigningCertSha256 = preservedCerts,
                                     totpSecret = cleanTotp,
                                     totpDigits = totpDigits,
                                     totpPeriod = totpPeriod,
