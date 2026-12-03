@@ -1,0 +1,6 @@
+{
+  "name": "Keystone",
+  "description": "100% offline-only native password, TOTP, and passkey vault with system autofill.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
