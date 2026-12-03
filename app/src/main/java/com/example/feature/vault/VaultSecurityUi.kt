@@ -1,5 +1,6 @@
 package com.example.feature.vault
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,6 +9,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -53,7 +56,7 @@ fun HackerAsciiCipherText(
     seedKey: String,
     modifier: Modifier = Modifier,
     length: Int = 22,
-    color: Color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+    color: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     style: TextStyle = MonospaceTerminalLabelStyle
 ) {
     val reduceMotion = rememberReduceMotion()
@@ -114,34 +117,38 @@ fun AutoLockTimerChip(
             TerminalHaptics.tick(view)
             onResetClick()
         },
-        shape = MaterialTheme.shapes.small,
+        shape = CircleShape,
         color = if (isUrgent) {
-            MaterialTheme.colorScheme.errorContainer
+            MaterialTheme.colorScheme.tertiaryContainer
         } else {
             MaterialTheme.colorScheme.surfaceVariant
         },
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isUrgent) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outline
+        ),
         modifier = modifier.testTag("autolock_timer_chip")
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 imageVector = Icons.Rounded.Timer,
                 contentDescription = "Auto-lock timer",
                 tint = if (isUrgent) {
-                    MaterialTheme.colorScheme.onErrorContainer
+                    MaterialTheme.colorScheme.onTertiaryContainer
                 } else {
-                    MaterialTheme.colorScheme.secondary
+                    MaterialTheme.colorScheme.primary
                 },
-                modifier = Modifier.size(16.dp)
+                modifier = Modifier.size(14.dp)
             )
-            Spacer(modifier = Modifier.width(4.dp))
+            Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = label,
                 style = MonospaceTerminalLabelStyle,
                 color = if (isUrgent) {
-                    MaterialTheme.colorScheme.onErrorContainer
+                    MaterialTheme.colorScheme.onTertiaryContainer
                 } else {
                     MaterialTheme.colorScheme.onSurface
                 }
@@ -240,12 +247,20 @@ private fun ActionPasswordVerificationDialog(gate: ActionGateState) {
 
     AlertDialog(
         onDismissRequest = { if (!checking) gate.dismissPrompt() },
-        title = { Text(pending.first) },
+        shape = RoundedCornerShape(12.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                text = pending.first,
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Confirm your master password to proceed with this vault action.",
-                    style = MaterialTheme.typography.bodyMedium
+                    text = "Confirm your master password to continue.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 OutlinedTextField(
                     value = password,
@@ -255,6 +270,7 @@ private fun ActionPasswordVerificationDialog(gate: ActionGateState) {
                     },
                     label = { Text("Master password") },
                     singleLine = true,
+                    shape = RoundedCornerShape(8.dp),
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Password,

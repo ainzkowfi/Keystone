@@ -41,7 +41,7 @@ class AssistStructureClassifierTest {
     }
 
     @Test
-    fun `search bars and chat inputs are ignored`() {
+    fun `search bars browser url bars and chat inputs are ignored`() {
         assertEquals(
             ClassifiedFieldType.IGNORED,
             AssistStructureClassifier.classifyNode(
@@ -68,10 +68,23 @@ class AssistStructureClassifierTest {
                 contentDescription = null
             )
         )
+        assertEquals(
+            ClassifiedFieldType.IGNORED,
+            AssistStructureClassifier.classifyNode(
+                autofillHints = null,
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
+                imeOptions = 0,
+                htmlTag = null,
+                htmlAttributes = emptyMap(),
+                idEntry = "url_bar",
+                hint = "Search or type web address",
+                contentDescription = null
+            )
+        )
     }
 
     @Test
-    fun `html metadata classifies web inputs accurately`() {
+    fun `html metadata and chrome attributes classify web inputs accurately`() {
         assertEquals(
             ClassifiedFieldType.PASSWORD,
             AssistStructureClassifier.classifyNode(
@@ -82,6 +95,32 @@ class AssistStructureClassifierTest {
                 htmlAttributes = mapOf("type" to "password", "autocomplete" to "current-password"),
                 idEntry = null,
                 hint = null,
+                contentDescription = null
+            )
+        )
+        assertEquals(
+            ClassifiedFieldType.USERNAME,
+            AssistStructureClassifier.classifyNode(
+                autofillHints = null,
+                inputType = InputType.TYPE_CLASS_TEXT,
+                imeOptions = 0,
+                htmlTag = "input",
+                htmlAttributes = mapOf("type" to "text", "name" to "identifier", "placeholder" to "Email or username"),
+                idEntry = null,
+                hint = null,
+                contentDescription = null
+            )
+        )
+        assertEquals(
+            ClassifiedFieldType.USERNAME,
+            AssistStructureClassifier.classifyNode(
+                autofillHints = null,
+                inputType = InputType.TYPE_CLASS_TEXT,
+                imeOptions = 0,
+                htmlTag = null,
+                htmlAttributes = emptyMap(),
+                idEntry = "compose_email",
+                hint = "Work email",
                 contentDescription = null
             )
         )

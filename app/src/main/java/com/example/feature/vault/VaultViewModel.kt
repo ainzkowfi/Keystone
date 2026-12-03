@@ -15,11 +15,11 @@ import com.example.core.crypto.PasswordGenerator
 import com.example.core.crypto.PasswordOptions
 import com.example.core.crypto.VaultSlotMetadata
 import com.example.core.vault.DomainAliasEntity
-import com.example.core.vault.VaultBackupPayload
 import com.example.core.vault.VaultEntryEntity
 import com.example.core.vault.VaultEntryType
 import com.example.core.vault.VaultRepository
 import com.example.core.vault.VaultUnlockState
+import com.example.core.vault.backup.BackupFormatException
 import com.example.core.vault.backup.EncryptedBackupManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.security.GeneralSecurityException
 import javax.crypto.Cipher
 
 enum class VaultCategoryFilter(val label: String) {
@@ -128,6 +129,14 @@ class VaultViewModel(
     private val _benchmarkResult = MutableStateFlow<KdfBenchmarkResult?>(null)
     val benchmarkResult: StateFlow<KdfBenchmarkResult?> = _benchmarkResult.asStateFlow()
 
+    fun beginExternalFlow() {
+        autoLockManager.beginExternalFlow()
+    }
+
+    fun endExternalFlow() {
+        autoLockManager.endExternalFlow()
+    }
+
     fun setSearchQuery(query: String) {
         _searchQuery.value = query
         autoLockManager.onUserInteraction()
@@ -173,7 +182,7 @@ class VaultViewModel(
             if (result.isSuccess) {
                 autoLockManager.onAppForegrounded()
             } else {
-                _authError.value = "Incorrect master password — 0 attempts logged offline"
+                _authError.value = "Incorrect master password"
             }
         }
     }
@@ -205,7 +214,7 @@ class VaultViewModel(
                 autoLockManager.onAppForegrounded()
             } else {
                 _authError.value =
-                    "Biometric key invalidated after enrollment change. Unlock with your master password to re-enable."
+                    "Biometrics changed on this device. Unlock with your master password to re-enable."
             }
         }
     }
@@ -275,7 +284,7 @@ class VaultViewModel(
             MemoryWipe.wipe(newChars)
             _isBusy.value = false
             if (res.isSuccess) {
-                onComplete(true, "Master password updated without re-encrypting database")
+                onComplete(true, "Master password updated")
             } else {
                 onComplete(false, "Current master password is incorrect")
             }
@@ -360,12 +369,15 @@ class VaultViewModel(
             try {
                 val payload = repository.exportPayload()
                 val res = backupManager.exportToUri(uri, payload, backupPasswordChars)
-                if (res.isSuccess) {
+                res.onSuccess {
                     repository.keyStore.recordBackupExported()
-                    _statusMessage.value = "Encrypted backup exported (${payload.entries.size} items)"
-                } else {
-                    _statusMessage.value = res.exceptionOrNull()?.message ?: "Backup export failed"
+                    autoLockManager.onUserInteraction()
+                    _statusMessage.value = "Backup exported (${payload.entries.size} items)"
+                }.onFailure { err ->
+                    _statusMessage.value = err.message ?: "Could not save backup file"
                 }
+            } catch (e: Exception) {
+                _statusMessage.value = e.message ?: "Could not export backup"
             } finally {
                 MemoryWipe.wipe(backupPasswordChars)
                 _isBusy.value = false
@@ -382,16 +394,19 @@ class VaultViewModel(
             _isBusy.value = true
             try {
                 val res = backupManager.importFromUri(uri, backupPasswordChars)
-                res.onSuccess { payload: VaultBackupPayload ->
+                res.onSuccess { payload ->
                     val count = repository.importPayload(payload, replaceExisting)
-                    _statusMessage.value = "Imported $count vault items"
+                    autoLockManager.onUserInteraction()
+                    _statusMessage.value = "Restored $count vault items"
                 }.onFailure { err ->
-                    _statusMessage.value = if (err.message?.contains("Unsupported") == true) {
-                        err.message
-                    } else {
-                        "Incorrect backup passphrase or corrupted file"
+                    _statusMessage.value = when (err) {
+                        is BackupFormatException -> err.message
+                        is GeneralSecurityException -> "Wrong backup passphrase"
+                        else -> err.message ?: "Could not restore backup file"
                     }
                 }
+            } catch (e: Exception) {
+                _statusMessage.value = e.message ?: "Could not restore backup"
             } finally {
                 MemoryWipe.wipe(backupPasswordChars)
                 _isBusy.value = false

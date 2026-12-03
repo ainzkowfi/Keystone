@@ -36,6 +36,9 @@ interface VaultEntryDao {
     @Query("DELETE FROM vault_entries WHERE id = :id")
     suspend fun deleteById(id: String)
 
+    @Query("DELETE FROM vault_entries")
+    suspend fun deleteAll()
+
     @Query("UPDATE vault_entries SET lastUsedAt = :timestamp WHERE id = :id")
     suspend fun markUsed(id: String, timestamp: Long = System.currentTimeMillis())
 }
@@ -59,4 +62,7 @@ interface DomainAliasDao {
 
     @Query("DELETE FROM domain_aliases WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM domain_aliases")
+    suspend fun deleteAll()
 }

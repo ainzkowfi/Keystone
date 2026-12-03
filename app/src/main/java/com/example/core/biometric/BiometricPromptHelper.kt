@@ -55,6 +55,7 @@ object BiometricPromptHelper {
         onError: (String) -> Unit,
         onCancel: () -> Unit = {}
     ) {
+        if (activity.isFinishing || activity.isDestroyed) return
         val executor = ContextCompat.getMainExecutor(activity)
         val callback = object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
@@ -62,7 +63,7 @@ object BiometricPromptHelper {
                 if (authedCipher != null) {
                     onSuccess(authedCipher)
                 } else {
-                    onError("Biometric hardware did not return a cryptographic session")
+                    onError("Biometric verification did not return a key session")
                 }
             }
 
@@ -86,6 +87,7 @@ object BiometricPromptHelper {
             .setSubtitle(subtitle)
             .setNegativeButtonText(negativeButtonText)
             .setAllowedAuthenticators(BIOMETRIC_STRONG)
+            .setConfirmationRequired(false)
             .build()
 
         prompt.authenticate(promptInfo, BiometricPrompt.CryptoObject(cipher))
@@ -103,6 +105,7 @@ object BiometricPromptHelper {
         onFallbackToPassword: () -> Unit,
         onCancel: () -> Unit = {}
     ) {
+        if (activity.isFinishing || activity.isDestroyed) return
         if (!canAuthenticateForAction(activity)) {
             onFallbackToPassword()
             return
@@ -132,6 +135,7 @@ object BiometricPromptHelper {
         val builder = BiometricPrompt.PromptInfo.Builder()
             .setTitle(title)
             .setSubtitle(subtitle)
+            .setConfirmationRequired(false)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             builder.setAllowedAuthenticators(BIOMETRIC_STRONG or BIOMETRIC_WEAK or DEVICE_CREDENTIAL)

@@ -2,7 +2,6 @@ package com.example.core.vault.backup
 
 import android.content.Context
 import android.net.Uri
-import android.util.Base64
 import com.example.core.crypto.AeadCipher
 import com.example.core.crypto.Argon2KeyDerivationEngine
 import com.example.core.crypto.Argon2Params
@@ -14,6 +13,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.IOException
+import java.security.GeneralSecurityException
+import java.util.Base64
 
 @Serializable
 data class EncryptedBackupEnvelope(
@@ -24,6 +26,8 @@ data class EncryptedBackupEnvelope(
     val parallelism: Int,
     val ciphertextB64: String
 )
+
+class BackupFormatException(message: String) : IllegalArgumentException(message)
 
 /**
  * Handles offline AEAD-encrypted local vault backups via Storage Access Framework (SAF).
@@ -37,36 +41,113 @@ class EncryptedBackupManager(
         encodeDefaults = true
     }
 
+    fun encodeEnvelopeBytes(
+        payload: VaultBackupPayload,
+        backupPasswordChars: CharArray
+    ): ByteArray {
+        if (backupPasswordChars.isEmpty()) {
+            throw BackupFormatException("Enter a backup passphrase")
+        }
+        val plaintextBytes = json.encodeToString(payload).toByteArray(Charsets.UTF_8)
+        val salt = MemoryWipe.randomBytes(16)
+        val params = Argon2Params()
+        val key = kdfEngine.deriveKey(backupPasswordChars, salt, params)
+        return try {
+            val ciphertext = AeadCipher.encrypt(key, plaintextBytes, BACKUP_AAD)
+            val encoder = Base64.getEncoder()
+            val envelope = EncryptedBackupEnvelope(
+                saltB64 = encoder.encodeToString(salt),
+                mCostKiB = params.mCostKiB,
+                tCost = params.tCostIterations,
+                parallelism = params.parallelism,
+                ciphertextB64 = encoder.encodeToString(ciphertext)
+            )
+            json.encodeToString(envelope).toByteArray(Charsets.UTF_8)
+        } finally {
+            MemoryWipe.wipe(plaintextBytes)
+            MemoryWipe.wipe(salt)
+            MemoryWipe.wipe(key)
+        }
+    }
+
+    fun decodeEnvelopeBytes(
+        rawEnvelopeBytes: ByteArray,
+        backupPasswordChars: CharArray
+    ): VaultBackupPayload {
+        if (backupPasswordChars.isEmpty()) {
+            throw BackupFormatException("Enter your backup passphrase")
+        }
+        if (rawEnvelopeBytes.isEmpty()) {
+            throw BackupFormatException("Selected backup file is empty")
+        }
+        val rawEnvelope = rawEnvelopeBytes
+            .toString(Charsets.UTF_8)
+            .trim()
+            .removePrefix("\uFEFF")
+
+        val envelope = try {
+            json.decodeFromString<EncryptedBackupEnvelope>(rawEnvelope)
+        } catch (_: Exception) {
+            throw BackupFormatException("Unsupported or unreadable backup file")
+        }
+
+        if (envelope.magic != "KEYSTONE_BACKUP_V1") {
+            throw BackupFormatException("Unsupported backup format")
+        }
+        if (envelope.mCostKiB <= 0 || envelope.tCost <= 0 || envelope.parallelism <= 0) {
+            throw BackupFormatException("Corrupted backup parameters")
+        }
+
+        val decoder = Base64.getDecoder()
+        val salt = try {
+            decoder.decode(envelope.saltB64.trim())
+        } catch (_: Exception) {
+            throw BackupFormatException("Corrupted backup file")
+        }
+        val ciphertext = try {
+            decoder.decode(envelope.ciphertextB64.trim())
+        } catch (_: Exception) {
+            throw BackupFormatException("Corrupted backup file")
+        }
+
+        val params = Argon2Params(
+            mCostKiB = envelope.mCostKiB,
+            tCostIterations = envelope.tCost,
+            parallelism = envelope.parallelism
+        )
+        val key = kdfEngine.deriveKey(backupPasswordChars, salt, params)
+        return try {
+            val plaintext = AeadCipher.decrypt(key, ciphertext, BACKUP_AAD)
+            try {
+                json.decodeFromString<VaultBackupPayload>(
+                    plaintext.toString(Charsets.UTF_8)
+                )
+            } finally {
+                MemoryWipe.wipe(plaintext)
+            }
+        } finally {
+            MemoryWipe.wipe(salt)
+            MemoryWipe.wipe(key)
+        }
+    }
+
     suspend fun exportToUri(
         uri: Uri,
         payload: VaultBackupPayload,
         backupPasswordChars: CharArray
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
-            val plaintextBytes = json.encodeToString(payload).toByteArray(Charsets.UTF_8)
-            val salt = MemoryWipe.randomBytes(16)
-            val params = Argon2Params()
-            val key = kdfEngine.deriveKey(backupPasswordChars, salt, params)
-            try {
-                val ciphertext = AeadCipher.encrypt(key, plaintextBytes, BACKUP_AAD)
-                val envelope = EncryptedBackupEnvelope(
-                    saltB64 = Base64.encodeToString(salt, Base64.NO_WRAP),
-                    mCostKiB = params.mCostKiB,
-                    tCost = params.tCostIterations,
-                    parallelism = params.parallelism,
-                    ciphertextB64 = Base64.encodeToString(ciphertext, Base64.NO_WRAP)
-                )
-                val serialized = json.encodeToString(envelope)
-                context.contentResolver.openOutputStream(uri)?.use { stream ->
-                    stream.write(serialized.toByteArray(Charsets.UTF_8))
-                    stream.flush()
-                } ?: error("Could not open selected backup file for writing")
-                Result.success(Unit)
-            } finally {
-                MemoryWipe.wipe(plaintextBytes)
-                MemoryWipe.wipe(salt)
-                MemoryWipe.wipe(key)
+            val serializedBytes = encodeEnvelopeBytes(payload, backupPasswordChars)
+            val stream = runCatching {
+                context.contentResolver.openOutputStream(uri, "wt")
+            }.getOrNull() ?: context.contentResolver.openOutputStream(uri)
+            ?: throw IOException("Could not open selected backup destination")
+
+            stream.use { out ->
+                out.write(serializedBytes)
+                out.flush()
             }
+            Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -77,33 +158,13 @@ class EncryptedBackupManager(
         backupPasswordChars: CharArray
     ): Result<VaultBackupPayload> = withContext(Dispatchers.IO) {
         try {
-            val rawEnvelope = context.contentResolver.openInputStream(uri)?.use { stream ->
-                stream.readBytes().toString(Charsets.UTF_8)
-            } ?: error("Could not open selected backup file")
+            val rawBytes = context.contentResolver.openInputStream(uri)?.use { stream ->
+                stream.readBytes()
+            } ?: throw IOException("Could not open selected backup file")
 
-            val envelope = json.decodeFromString<EncryptedBackupEnvelope>(rawEnvelope)
-            if (envelope.magic != "KEYSTONE_BACKUP_V1") {
-                error("Unsupported backup format")
-            }
-            val salt = Base64.decode(envelope.saltB64, Base64.NO_WRAP)
-            val ciphertext = Base64.decode(envelope.ciphertextB64, Base64.NO_WRAP)
-            val params = Argon2Params(
-                mCostKiB = envelope.mCostKiB,
-                tCostIterations = envelope.tCost,
-                parallelism = envelope.parallelism
-            )
-            val key = kdfEngine.deriveKey(backupPasswordChars, salt, params)
-            try {
-                val plaintext = AeadCipher.decrypt(key, ciphertext, BACKUP_AAD)
-                val payload = json.decodeFromString<VaultBackupPayload>(
-                    plaintext.toString(Charsets.UTF_8)
-                )
-                MemoryWipe.wipe(plaintext)
-                Result.success(payload)
-            } finally {
-                MemoryWipe.wipe(salt)
-                MemoryWipe.wipe(key)
-            }
+            Result.success(decodeEnvelopeBytes(rawBytes, backupPasswordChars))
+        } catch (e: GeneralSecurityException) {
+            Result.failure(e)
         } catch (e: Exception) {
             Result.failure(e)
         }

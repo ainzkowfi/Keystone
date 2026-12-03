@@ -2,6 +2,7 @@ package com.example.core.vault
 
 import android.content.Context
 import android.security.keystore.KeyPermanentlyInvalidatedException
+import androidx.room.withTransaction
 import com.example.core.crypto.Argon2Params
 import com.example.core.crypto.MemoryWipe
 import com.example.core.crypto.VaultKeyStore
@@ -187,6 +188,38 @@ class VaultRepository(
         db.domainAliasDao().deleteById(id)
     }
 
+    suspend fun linkAutofillTarget(
+        entryId: String,
+        packageName: String?,
+        signingCertSha256: String?,
+        webDomain: String?
+    ) = withContext(Dispatchers.IO) {
+        val db = activeDatabase ?: return@withContext
+        val entry = db.vaultEntryDao().getById(entryId) ?: return@withContext
+        val cleanDomain = normalizeDomain(webDomain)
+        val cleanPkg = packageName?.trim().orEmpty()
+        val cleanCert = signingCertSha256?.trim().orEmpty()
+
+        val updated = entry.copy(
+            webDomain = entry.webDomain.ifBlank { cleanDomain },
+            appPackageName = entry.appPackageName.ifBlank { cleanPkg },
+            appSigningCertSha256 = if (entry.appPackageName.isBlank()) cleanCert else entry.appSigningCertSha256,
+            lastUsedAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis()
+        )
+        db.vaultEntryDao().upsert(updated)
+
+        if (cleanPkg.isNotBlank() && updated.webDomain.isNotBlank()) {
+            db.domainAliasDao().upsert(
+                DomainAliasEntity(
+                    packageName = cleanPkg,
+                    signingCertSha256 = cleanCert,
+                    webDomain = normalizeDomain(updated.webDomain)
+                )
+            )
+        }
+    }
+
     suspend fun findMatchingAutofillEntries(
         packageName: String?,
         signingCertSha256: String?,
@@ -201,7 +234,11 @@ class VaultRepository(
         }
         val normalizedWebHost = normalizeDomain(webDomain)
         val aliasedDomains = aliases
-            .filter { signingCertSha256.isNullOrBlank() || it.signingCertSha256.equals(signingCertSha256, ignoreCase = true) }
+            .filter {
+                signingCertSha256.isNullOrBlank() ||
+                    it.signingCertSha256.isBlank() ||
+                    it.signingCertSha256.equals(signingCertSha256, ignoreCase = true)
+            }
             .map { normalizeDomain(it.webDomain) }
             .filter { it.isNotBlank() }
             .toSet()
@@ -212,13 +249,26 @@ class VaultRepository(
             }
             val entryDomain = normalizeDomain(entry.webDomain)
             val webMatch = normalizedWebHost.isNotBlank() && entryDomain.isNotBlank() &&
-                (entryDomain == normalizedWebHost || normalizedWebHost.endsWith(".$entryDomain"))
+                domainsMatch(entryDomain, normalizedWebHost)
             val appMatch = !packageName.isNullOrBlank() &&
                 entry.appPackageName == packageName &&
                 (entry.appSigningCertSha256.isBlank() || signingCertSha256.isNullOrBlank() ||
                     entry.appSigningCertSha256.equals(signingCertSha256, ignoreCase = true))
             val aliasMatch = entryDomain.isNotBlank() && entryDomain in aliasedDomains
             webMatch || appMatch || aliasMatch
+        }.sortedWith(
+            compareByDescending<VaultEntryEntity> { it.lastUsedAt }
+                .thenByDescending { it.favorite }
+                .thenByDescending { it.updatedAt }
+        )
+    }
+
+    suspend fun findAllAutofillCapableEntries(): List<VaultEntryEntity> = withContext(Dispatchers.IO) {
+        val db = activeDatabase ?: return@withContext emptyList()
+        db.vaultEntryDao().getAllEntriesOnce().filter { entry ->
+            entry.entryType() != VaultEntryType.NOTE &&
+                entry.entryType() != VaultEntryType.SECRET &&
+                (entry.username.isNotBlank() || entry.password.isNotBlank() || entry.hasTotp())
         }
     }
 
@@ -301,12 +351,14 @@ class VaultRepository(
     suspend fun importPayload(payload: VaultBackupPayload, replaceExisting: Boolean): Int =
         withContext(Dispatchers.IO) {
             val db = activeDatabase ?: error("Vault is locked")
-            if (replaceExisting) {
-                val current = db.vaultEntryDao().getAllEntriesOnce()
-                current.forEach { db.vaultEntryDao().deleteById(it.id) }
+            db.withTransaction {
+                if (replaceExisting) {
+                    db.vaultEntryDao().deleteAll()
+                    db.domainAliasDao().deleteAll()
+                }
+                db.vaultEntryDao().upsertAll(payload.entries)
+                db.domainAliasDao().upsertAll(payload.aliases)
             }
-            db.vaultEntryDao().upsertAll(payload.entries)
-            db.domainAliasDao().upsertAll(payload.aliases)
             payload.entries.size
         }
 
@@ -348,8 +400,32 @@ class VaultRepository(
                 .removePrefix("https://")
                 .removePrefix("http://")
                 .substringBefore("/")
+                .substringBefore("?")
+                .substringBefore("#")
                 .substringBefore(":")
                 .removePrefix("www.")
         }
+
+        fun domainsMatch(entryDomain: String, targetDomain: String): Boolean {
+            if (entryDomain.isBlank() || targetDomain.isBlank()) return false
+            if (entryDomain == targetDomain) return true
+            if (targetDomain.endsWith(".$entryDomain")) return true
+            if (entryDomain.endsWith(".$targetDomain")) return true
+            // Match shared registrable domain (e.g., accounts.github.com vs gist.github.com)
+            val entryParts = entryDomain.split(".")
+            val targetParts = targetDomain.split(".")
+            if (entryParts.size >= 2 && targetParts.size >= 2) {
+                val entryBase = entryParts.takeLast(2).joinToString(".")
+                val targetBase = targetParts.takeLast(2).joinToString(".")
+                if (entryBase == targetBase && entryBase.length >= 4 && !COMMON_SECOND_LEVEL_TLDS.contains(entryBase)) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        private val COMMON_SECOND_LEVEL_TLDS = setOf(
+            "co.uk", "org.uk", "ac.uk", "com.au", "net.au", "co.jp", "co.kr", "com.br", "co.in"
+        )
     }
 }

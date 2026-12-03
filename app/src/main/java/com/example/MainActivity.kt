@@ -10,7 +10,9 @@ import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -23,6 +25,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Password
@@ -36,15 +39,19 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +59,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
@@ -109,11 +117,26 @@ class MainActivity : FragmentActivity() {
             ScreenSecurityHelper.shouldEnableFlagSecure(null)
         )
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+            statusBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         )
 
         setContent {
+            val isDark = isSystemInDarkTheme()
+            DisposableEffect(isDark) {
+                enableEdgeToEdge(
+                    statusBarStyle = SystemBarStyle.auto(
+                        AndroidColor.TRANSPARENT,
+                        AndroidColor.TRANSPARENT
+                    ) { isDark },
+                    navigationBarStyle = SystemBarStyle.auto(
+                        AndroidColor.TRANSPARENT,
+                        AndroidColor.TRANSPARENT
+                    ) { isDark }
+                )
+                onDispose {}
+            }
+
             val slotMetadata by viewModel.slotMetadata.collectAsStateWithLifecycle()
             LaunchedEffect(slotMetadata?.screenSecurityOverride) {
                 ScreenSecurityHelper.applyFlagSecure(
@@ -121,7 +144,7 @@ class MainActivity : FragmentActivity() {
                     ScreenSecurityHelper.shouldEnableFlagSecure(slotMetadata?.screenSecurityOverride)
                 )
             }
-            KeystoneTheme {
+            KeystoneTheme(darkTheme = isDark) {
                 KeystoneRootApp(viewModel = viewModel)
             }
         }
@@ -155,7 +178,7 @@ fun KeystoneRootApp(viewModel: VaultViewModel) {
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator()
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
             }
         }
@@ -165,7 +188,7 @@ fun KeystoneRootApp(viewModel: VaultViewModel) {
                 viewModel = viewModel,
                 isBusy = isBusy,
                 errorMessage = authError,
-                onFinished = { /* Reactive unlockState advances to Unlocked automatically */ }
+                onFinished = { }
             )
         }
 
@@ -246,7 +269,18 @@ private fun UnlockedVaultShell(viewModel: VaultViewModel) {
         val useRail = maxWidth >= 600.dp
 
         Scaffold(
-            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            containerColor = MaterialTheme.colorScheme.background,
+            snackbarHost = {
+                SnackbarHost(hostState = snackbarHostState) { data ->
+                    Snackbar(
+                        snackbarData = data,
+                        containerColor = MaterialTheme.colorScheme.onBackground,
+                        contentColor = MaterialTheme.colorScheme.background,
+                        actionColor = MaterialTheme.colorScheme.tertiary,
+                        shape = MaterialTheme.shapes.small
+                    )
+                }
+            },
             bottomBar = {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     val clip = clipboardCountdown
@@ -258,30 +292,38 @@ private fun UnlockedVaultShell(viewModel: VaultViewModel) {
                         )
                         Surface(
                             color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
-                                HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxWidth(progress)
-                                        .height(1.dp)
-                                        .background(MaterialTheme.colorScheme.tertiary)
-                                )
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(progress)
+                                            .height(4.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.tertiary)
+                                    )
+                                }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
                                         text = "${clip.label} copied · clearing in ${clip.remainingSeconds}s",
                                         style = MonospaceTerminalLabelStyle,
-                                        color = MaterialTheme.colorScheme.tertiary
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     TextButton(onClick = { viewModel.clearClipboardNow() }) {
-                                        Text("Clear now")
+                                        Text("Clear")
                                     }
                                 }
                             }
@@ -289,14 +331,22 @@ private fun UnlockedVaultShell(viewModel: VaultViewModel) {
                     }
 
                     if (!useRail && showChromeNavigation) {
-                        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
                         NavigationBar(
                             containerColor = MaterialTheme.colorScheme.surface,
                             modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)
                         ) {
+                            val navColors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             NavigationBarItem(
                                 selected = currentDestination?.hasRoute<RouteVaultList>() == true,
                                 onClick = { navigateTopLevel(RouteVaultList) },
+                                colors = navColors,
                                 icon = {
                                     Icon(
                                         imageVector = if (currentDestination?.hasRoute<RouteVaultList>() == true) {
@@ -313,6 +363,7 @@ private fun UnlockedVaultShell(viewModel: VaultViewModel) {
                             NavigationBarItem(
                                 selected = currentDestination?.hasRoute<RouteGenerator>() == true,
                                 onClick = { navigateTopLevel(RouteGenerator) },
+                                colors = navColors,
                                 icon = {
                                     Icon(
                                         imageVector = if (currentDestination?.hasRoute<RouteGenerator>() == true) {
@@ -329,6 +380,7 @@ private fun UnlockedVaultShell(viewModel: VaultViewModel) {
                             NavigationBarItem(
                                 selected = currentDestination?.hasRoute<RouteSettings>() == true,
                                 onClick = { navigateTopLevel(RouteSettings) },
+                                colors = navColors,
                                 icon = {
                                     Icon(
                                         imageVector = if (currentDestination?.hasRoute<RouteSettings>() == true) {
@@ -353,22 +405,34 @@ private fun UnlockedVaultShell(viewModel: VaultViewModel) {
                     .padding(outerPadding)
             ) {
                 if (useRail && showChromeNavigation) {
-                    NavigationRail {
+                    val railColors = NavigationRailItemDefaults.colors(
+                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ) {
                         NavigationRailItem(
                             selected = currentDestination?.hasRoute<RouteVaultList>() == true,
                             onClick = { navigateTopLevel(RouteVaultList) },
+                            colors = railColors,
                             icon = { Icon(Icons.Rounded.Key, contentDescription = null) },
                             label = { Text(stringResource(R.string.nav_vault)) }
                         )
                         NavigationRailItem(
                             selected = currentDestination?.hasRoute<RouteGenerator>() == true,
                             onClick = { navigateTopLevel(RouteGenerator) },
+                            colors = railColors,
                             icon = { Icon(Icons.Rounded.Password, contentDescription = null) },
                             label = { Text(stringResource(R.string.nav_generator)) }
                         )
                         NavigationRailItem(
                             selected = currentDestination?.hasRoute<RouteSettings>() == true,
                             onClick = { navigateTopLevel(RouteSettings) },
+                            colors = railColors,
                             icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
                             label = { Text(stringResource(R.string.nav_settings)) }
                         )

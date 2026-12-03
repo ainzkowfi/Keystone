@@ -19,7 +19,8 @@ import kotlinx.coroutines.launch
 /**
  * Enforces automatic vault locking and DEK zeroization on:
  * - Screen off (`ACTION_SCREEN_OFF`)
- * - App backgrounding (respecting configurable timeout)
+ * - App backgrounding (respecting configurable timeout, while preserving session across
+ *   system SAF file pickers / biometric / settings flows)
  * - Inactivity while unlocked, exposing a live 1-second countdown (`remainingSeconds`)
  */
 class AutoLockSessionManager(
@@ -32,12 +33,16 @@ class AutoLockSessionManager(
     private var cachedTimeoutSeconds: Int = 60
     private var lastResetRealtimeMs: Long = 0L
 
+    @Volatile
+    private var externalFlowActive: Boolean = false
+
     private val _remainingSeconds = MutableStateFlow<Int?>(null)
     val remainingSeconds: StateFlow<Int?> = _remainingSeconds.asStateFlow()
 
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                externalFlowActive = false
                 stopTimer()
                 vaultRepository.lockBlocking()
             }
@@ -51,10 +56,24 @@ class AutoLockSessionManager(
         screenOffRegistered = true
     }
 
+    /**
+     * Prevents immediate lock-on-background while a system SAF file picker,
+     * biometric prompt, or Android system settings sheet is in front of Keystone.
+     */
+    fun beginExternalFlow() {
+        externalFlowActive = true
+    }
+
+    fun endExternalFlow() {
+        externalFlowActive = false
+        if (vaultRepository.isUnlocked.value) {
+            onUserInteraction()
+        }
+    }
+
     fun onUserInteraction() {
         if (!vaultRepository.isUnlocked.value) return
         val now = System.nanoTime() / 1_000_000L
-        // Avoid cancelling/relaunching countdown faster than 250ms during drags/scrolls
         if (now - lastResetRealtimeMs < 250L && timeoutJob?.isActive == true) {
             if (cachedTimeoutSeconds > 0) {
                 _remainingSeconds.value = cachedTimeoutSeconds
@@ -66,6 +85,7 @@ class AutoLockSessionManager(
     }
 
     fun onAppForegrounded() {
+        externalFlowActive = false
         if (!vaultRepository.isUnlocked.value) {
             stopTimer()
             return
@@ -85,11 +105,16 @@ class AutoLockSessionManager(
     }
 
     fun onVaultLocked() {
+        externalFlowActive = false
         stopTimer()
     }
 
     fun onAppBackgrounded() {
         if (!vaultRepository.isUnlocked.value) return
+        if (externalFlowActive) {
+            // Keep the vault open while user selects a backup file in the system file picker
+            return
+        }
         scope.launch {
             val timeoutSec = vaultRepository.slotMetadata.first().autoLockTimeoutSeconds
             cachedTimeoutSeconds = timeoutSec

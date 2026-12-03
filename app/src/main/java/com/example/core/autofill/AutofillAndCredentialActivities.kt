@@ -4,26 +4,37 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
-import android.view.WindowManager
 import android.view.autofill.AutofillManager
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -31,6 +42,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,6 +57,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CreatePublicKeyCredentialRequest
 import androidx.credentials.CreatePublicKeyCredentialResponse
@@ -67,15 +81,18 @@ import com.example.R
 import com.example.core.biometric.BiometricPromptHelper
 import com.example.core.crypto.MemoryWipe
 import com.example.core.crypto.ScreenSecurityHelper
+import com.example.core.vault.VaultEntryEntity
 import com.example.ui.theme.KeystoneTheme
+import com.example.ui.theme.MonospacePasswordStyle
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.security.MessageDigest
 
 /**
- * Lightweight unlock overlay invoked by KeystoneAutofillService when the user taps
- * "Unlock Keystone" in the IME strip or autofill dropdown.
+ * Unlock + credential picker overlay invoked by KeystoneAutofillService when:
+ * - The vault is locked and user taps "Unlock Keystone"
+ * - The vault is unlocked and user taps "Fill with Keystone" / "More from Keystone…"
  */
 class AutofillAuthActivity : FragmentActivity() {
 
@@ -96,52 +113,181 @@ class AutofillAuthActivity : FragmentActivity() {
             )
         }
 
+        val isPickerAction = intent.action == ACTION_PICK_CREDENTIAL
+
         setContent {
             KeystoneTheme {
+                var isUnlocked by remember { mutableStateOf(repository.isUnlocked.value) }
                 var errorMsg by remember { mutableStateOf<String?>(null) }
                 var biometricAvailable by remember { mutableStateOf(false) }
+                var pickerEntries by remember { mutableStateOf<List<VaultEntryEntity>>(emptyList()) }
+                var parsedStructure by remember { mutableStateOf<ParsedAssistStructure?>(null) }
+                var showPicker by remember { mutableStateOf(false) }
 
-                LaunchedEffect(Unit) {
-                    val meta = repository.keyStore.getMetadata()
-                    biometricAvailable = meta.biometricEnabled &&
-                        BiometricPromptHelper.checkAvailability(this@AutofillAuthActivity) ==
-                        BiometricPromptHelper.Availability.AVAILABLE
-                    if (biometricAvailable) {
-                        triggerBiometricUnlock(
-                            onError = { errorMsg = it },
-                            onUnlocked = { finishWithAutofillResult() }
+                suspend fun proceedAfterUnlock() {
+                    val parsed = resolveParsedStructure()
+                    parsedStructure = parsed
+                    if (parsed == null) {
+                        setResult(Activity.RESULT_CANCELED)
+                        finish()
+                        return
+                    }
+
+                    val signingSha256 = AppSignatureHelper.getPrimarySigningCertSha256(
+                        this@AutofillAuthActivity,
+                        parsed.packageName
+                    )
+                    val matches = repository.findMatchingAutofillEntries(
+                        packageName = parsed.packageName,
+                        signingCertSha256 = signingSha256,
+                        webDomain = parsed.webDomain
+                    )
+
+                    if (!isPickerAction && matches.isNotEmpty()) {
+                        val clientState = intent.getBundleExtra(EXTRA_CLIENT_STATE) ?: Bundle()
+                        val fillResponse = KeystoneAutofillService.buildUnlockedFillResponse(
+                            context = this@AutofillAuthActivity,
+                            parsed = parsed,
+                            entries = matches,
+                            clientState = clientState,
+                            inlineRequest = null
                         )
+                        val reply = Intent().apply {
+                            putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, fillResponse)
+                        }
+                        setResult(Activity.RESULT_OK, reply)
+                        finish()
+                    } else {
+                        pickerEntries = repository.findAllAutofillCapableEntries()
+                        showPicker = true
                     }
                 }
 
-                QuickUnlockSurface(
-                    title = "Unlock to Autofill",
-                    errorMessage = errorMsg,
-                    showBiometricButton = biometricAvailable,
-                    onBiometricClick = {
-                        triggerBiometricUnlock(
-                            onError = { errorMsg = it },
-                            onUnlocked = { finishWithAutofillResult() }
-                        )
-                    },
-                    onUnlockWithPassword = { chars ->
-                        lifecycleScope.launch {
-                            val res = repository.unlockWithMasterPassword(chars)
-                            MemoryWipe.wipe(chars)
-                            if (res.isSuccess) {
-                                finishWithAutofillResult()
-                            } else {
-                                errorMsg = getString(R.string.unlock_error_invalid_password)
-                            }
+                LaunchedEffect(Unit) {
+                    if (isUnlocked) {
+                        proceedAfterUnlock()
+                    } else {
+                        val meta = repository.keyStore.getMetadata()
+                        biometricAvailable = meta.biometricEnabled &&
+                            BiometricPromptHelper.checkAvailability(this@AutofillAuthActivity) ==
+                            BiometricPromptHelper.Availability.AVAILABLE
+                        if (biometricAvailable) {
+                            triggerBiometricUnlock(
+                                onError = { errorMsg = it },
+                                onUnlocked = {
+                                    isUnlocked = true
+                                    lifecycleScope.launch { proceedAfterUnlock() }
+                                }
+                            )
                         }
-                    },
-                    onCancel = {
-                        setResult(Activity.RESULT_CANCELED)
-                        finish()
                     }
-                )
+                }
+
+                if (showPicker && parsedStructure != null) {
+                    val activeParsed = parsedStructure!!
+                    AutofillCredentialPickerSurface(
+                        targetLabel = activeParsed.webDomain?.takeIf { it.isNotBlank() }
+                            ?: activeParsed.packageName.ifBlank { "Selected App" },
+                        entries = pickerEntries,
+                        onSelectEntry = { entry, rememberLink ->
+                            lifecycleScope.launch {
+                                val signingSha256 = AppSignatureHelper.getPrimarySigningCertSha256(
+                                    this@AutofillAuthActivity,
+                                    activeParsed.packageName
+                                )
+                                if (rememberLink) {
+                                    repository.linkAutofillTarget(
+                                        entryId = entry.id,
+                                        packageName = activeParsed.packageName,
+                                        signingCertSha256 = signingSha256,
+                                        webDomain = activeParsed.webDomain
+                                    )
+                                } else {
+                                    repository.markEntryUsed(entry.id)
+                                }
+
+                                val dataset = KeystoneAutofillService.buildDatasetForEntry(
+                                    context = this@AutofillAuthActivity,
+                                    parsed = activeParsed,
+                                    entry = entry,
+                                    inlineRequest = null,
+                                    inlineIndex = 0
+                                )
+                                val clientState = intent.getBundleExtra(EXTRA_CLIENT_STATE) ?: Bundle()
+                                val resultPayload: android.os.Parcelable? = dataset
+                                    ?: KeystoneAutofillService.buildUnlockedFillResponse(
+                                        context = this@AutofillAuthActivity,
+                                        parsed = activeParsed,
+                                        entries = listOf(entry),
+                                        clientState = clientState,
+                                        inlineRequest = null,
+                                        includePickerFallback = false
+                                    )
+                                val reply = Intent().apply {
+                                    putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, resultPayload)
+                                }
+                                setResult(Activity.RESULT_OK, reply)
+                                finish()
+                            }
+                        },
+                        onCancel = {
+                            setResult(Activity.RESULT_CANCELED)
+                            finish()
+                        }
+                    )
+                } else {
+                    QuickUnlockSurface(
+                        title = "Unlock to Autofill",
+                        errorMessage = errorMsg,
+                        showBiometricButton = biometricAvailable,
+                        onBiometricClick = {
+                            triggerBiometricUnlock(
+                                onError = { errorMsg = it },
+                                onUnlocked = {
+                                    isUnlocked = true
+                                    lifecycleScope.launch { proceedAfterUnlock() }
+                                }
+                            )
+                        },
+                        onUnlockWithPassword = { chars ->
+                            lifecycleScope.launch {
+                                val res = repository.unlockWithMasterPassword(chars)
+                                MemoryWipe.wipe(chars)
+                                if (res.isSuccess) {
+                                    isUnlocked = true
+                                    proceedAfterUnlock()
+                                } else {
+                                    errorMsg = getString(R.string.unlock_error_invalid_password)
+                                }
+                            }
+                        },
+                        onCancel = {
+                            setResult(Activity.RESULT_CANCELED)
+                            finish()
+                        }
+                    )
+                }
             }
         }
+    }
+
+    private fun resolveParsedStructure(): ParsedAssistStructure? {
+        val structure: android.app.assist.AssistStructure? =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(
+                    AutofillManager.EXTRA_ASSIST_STRUCTURE,
+                    android.app.assist.AssistStructure::class.java
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(AutofillManager.EXTRA_ASSIST_STRUCTURE)
+            }
+        if (structure != null) {
+            return AssistStructureClassifier.parse(structure)
+        }
+        return KeystoneAutofillService.reconstructFromClientState(
+            intent.getBundleExtra(EXTRA_CLIENT_STATE)
+        )
     }
 
     private fun triggerBiometricUnlock(
@@ -156,7 +302,7 @@ class AutofillAuthActivity : FragmentActivity() {
                     activity = this@AutofillAuthActivity,
                     cipher = cipher,
                     title = "Unlock Keystone",
-                    subtitle = "Verify identity to autofill credentials",
+                    subtitle = "Verify biometrics to autofill credentials",
                     negativeButtonText = "Use Master Password",
                     onSuccess = { authedCipher ->
                         lifecycleScope.launch {
@@ -167,61 +313,16 @@ class AutofillAuthActivity : FragmentActivity() {
                     },
                     onError = onError
                 )
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 repository.disableBiometrics()
                 onError(getString(R.string.unlock_error_biometric_invalidated))
             }
         }
     }
 
-    private fun finishWithAutofillResult() {
-        val repository = (application as KeystoneApp).container.vaultRepository
-        val structure: android.app.assist.AssistStructure? =
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                intent.getParcelableExtra(
-                    AutofillManager.EXTRA_ASSIST_STRUCTURE,
-                    android.app.assist.AssistStructure::class.java
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                intent.getParcelableExtra(AutofillManager.EXTRA_ASSIST_STRUCTURE)
-            }
-
-        if (structure == null) {
-            setResult(Activity.RESULT_OK)
-            finish()
-            return
-        }
-
-        val parsed = AssistStructureClassifier.parse(structure)
-        val clientState = intent.getBundleExtra(EXTRA_CLIENT_STATE) ?: Bundle()
-
-        lifecycleScope.launch {
-            val signingSha256 = AppSignatureHelper.getPrimarySigningCertSha256(
-                this@AutofillAuthActivity,
-                parsed.packageName
-            )
-            val matches = repository.findMatchingAutofillEntries(
-                packageName = parsed.packageName,
-                signingCertSha256 = signingSha256,
-                webDomain = parsed.webDomain
-            )
-            val fillResponse = KeystoneAutofillService.buildUnlockedFillResponse(
-                context = this@AutofillAuthActivity,
-                parsed = parsed,
-                entries = matches,
-                clientState = clientState,
-                inlineRequest = null
-            )
-            val reply = Intent().apply {
-                putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, fillResponse)
-            }
-            setResult(Activity.RESULT_OK, reply)
-            finish()
-        }
-    }
-
     companion object {
+        const val ACTION_UNLOCK_FILL = "com.example.action.UNLOCK_FILL"
+        const val ACTION_PICK_CREDENTIAL = "com.example.action.PICK_CREDENTIAL"
         const val EXTRA_CLIENT_STATE = "extra_client_state"
     }
 }
@@ -252,7 +353,8 @@ class CredentialProviderAuthActivity : FragmentActivity() {
             )
         }
 
-        if (repository.isUnlocked.value && intent.action != ACTION_UNLOCK_AND_GET) {
+        val needsInteractivePicker = intent.action == ACTION_PICK_PASSWORD
+        if (repository.isUnlocked.value && intent.action != ACTION_UNLOCK_AND_GET && !needsInteractivePicker) {
             lifecycleScope.launch { completeCredentialOperation() }
             return
         }
@@ -261,46 +363,100 @@ class CredentialProviderAuthActivity : FragmentActivity() {
             KeystoneTheme {
                 var errorMsg by remember { mutableStateOf<String?>(null) }
                 var biometricAvailable by remember { mutableStateOf(false) }
+                var showPicker by remember {
+                    mutableStateOf(repository.isUnlocked.value && needsInteractivePicker)
+                }
+                var pickerEntries by remember { mutableStateOf<List<VaultEntryEntity>>(emptyList()) }
 
-                LaunchedEffect(Unit) {
-                    val meta = repository.keyStore.getMetadata()
-                    biometricAvailable = meta.biometricEnabled &&
-                        BiometricPromptHelper.checkAvailability(this@CredentialProviderAuthActivity) ==
-                        BiometricPromptHelper.Availability.AVAILABLE
-                    if (biometricAvailable) {
-                        triggerBiometricUnlock(
-                            onError = { errorMsg = it },
-                            onUnlocked = { lifecycleScope.launch { completeCredentialOperation() } }
-                        )
+                LaunchedEffect(showPicker) {
+                    if (showPicker) {
+                        pickerEntries = repository.findAllAutofillCapableEntries()
+                            .filter { it.password.isNotBlank() }
                     }
                 }
 
-                QuickUnlockSurface(
-                    title = "Confirm Keystone Identity",
-                    errorMessage = errorMsg,
-                    showBiometricButton = biometricAvailable,
-                    onBiometricClick = {
-                        triggerBiometricUnlock(
-                            onError = { errorMsg = it },
-                            onUnlocked = { lifecycleScope.launch { completeCredentialOperation() } }
-                        )
-                    },
-                    onUnlockWithPassword = { chars ->
-                        lifecycleScope.launch {
-                            val res = repository.unlockWithMasterPassword(chars)
-                            MemoryWipe.wipe(chars)
-                            if (res.isSuccess) {
-                                completeCredentialOperation()
-                            } else {
-                                errorMsg = getString(R.string.unlock_error_invalid_password)
-                            }
+                LaunchedEffect(Unit) {
+                    if (!repository.isUnlocked.value) {
+                        val meta = repository.keyStore.getMetadata()
+                        biometricAvailable = meta.biometricEnabled &&
+                            BiometricPromptHelper.checkAvailability(this@CredentialProviderAuthActivity) ==
+                            BiometricPromptHelper.Availability.AVAILABLE
+                        if (biometricAvailable) {
+                            triggerBiometricUnlock(
+                                onError = { errorMsg = it },
+                                onUnlocked = {
+                                    if (needsInteractivePicker) {
+                                        showPicker = true
+                                    } else {
+                                        lifecycleScope.launch { completeCredentialOperation() }
+                                    }
+                                }
+                            )
                         }
-                    },
-                    onCancel = {
-                        setResult(Activity.RESULT_CANCELED)
-                        finish()
                     }
-                )
+                }
+
+                if (showPicker) {
+                    AutofillCredentialPickerSurface(
+                        targetLabel = "Credential Manager",
+                        entries = pickerEntries,
+                        onSelectEntry = { entry, _ ->
+                            lifecycleScope.launch {
+                                repository.markEntryUsed(entry.id)
+                                val resultIntent = Intent()
+                                PendingIntentHandler.setGetCredentialResponse(
+                                    resultIntent,
+                                    GetCredentialResponse(
+                                        PasswordCredential(entry.username, entry.password)
+                                    )
+                                )
+                                setResult(Activity.RESULT_OK, resultIntent)
+                                finish()
+                            }
+                        },
+                        onCancel = {
+                            setResult(Activity.RESULT_CANCELED)
+                            finish()
+                        }
+                    )
+                } else {
+                    QuickUnlockSurface(
+                        title = "Confirm Keystone Identity",
+                        errorMessage = errorMsg,
+                        showBiometricButton = biometricAvailable,
+                        onBiometricClick = {
+                            triggerBiometricUnlock(
+                                onError = { errorMsg = it },
+                                onUnlocked = {
+                                    if (needsInteractivePicker) {
+                                        showPicker = true
+                                    } else {
+                                        lifecycleScope.launch { completeCredentialOperation() }
+                                    }
+                                }
+                            )
+                        },
+                        onUnlockWithPassword = { chars ->
+                            lifecycleScope.launch {
+                                val res = repository.unlockWithMasterPassword(chars)
+                                MemoryWipe.wipe(chars)
+                                if (res.isSuccess) {
+                                    if (needsInteractivePicker) {
+                                        showPicker = true
+                                    } else {
+                                        completeCredentialOperation()
+                                    }
+                                } else {
+                                    errorMsg = getString(R.string.unlock_error_invalid_password)
+                                }
+                            }
+                        },
+                        onCancel = {
+                            setResult(Activity.RESULT_CANCELED)
+                            finish()
+                        }
+                    )
+                }
             }
         }
     }
@@ -316,8 +472,8 @@ class CredentialProviderAuthActivity : FragmentActivity() {
                 BiometricPromptHelper.authenticateWithCipher(
                     activity = this@CredentialProviderAuthActivity,
                     cipher = cipher,
-                    title = "Keystone Passkey Verification",
-                    subtitle = "Authenticate to access credentials",
+                    title = "Keystone Verification",
+                    subtitle = "Verify biometrics to access credentials",
                     negativeButtonText = "Use Master Password",
                     onSuccess = { authedCipher ->
                         lifecycleScope.launch {
@@ -355,9 +511,12 @@ class CredentialProviderAuthActivity : FragmentActivity() {
                 }
                 val icon = android.graphics.drawable.Icon.createWithResource(
                     this,
-                    R.mipmap.ic_launcher_round
+                    R.drawable.ic_keystone_inline
                 )
                 var reqCode = 4400
+                var hasPwd = false
+                var lastPwdOpt: BeginGetPasswordOption? = null
+
                 for (option in beginReq.beginGetCredentialOptions) {
                     when (option) {
                         is BeginGetPublicKeyCredentialOption -> {
@@ -388,9 +547,11 @@ class CredentialProviderAuthActivity : FragmentActivity() {
                         }
 
                         is BeginGetPasswordOption -> {
+                            lastPwdOpt = option
                             repository.findMatchingAutofillEntries(callingPkg, signingCert, null)
                                 .filter { it.password.isNotBlank() }
                                 .forEach { entry ->
+                                    hasPwd = true
                                     val pi = android.app.PendingIntent.getActivity(
                                         this,
                                         reqCode++,
@@ -411,6 +572,24 @@ class CredentialProviderAuthActivity : FragmentActivity() {
                                 }
                         }
                     }
+                }
+                if (lastPwdOpt != null && !hasPwd) {
+                    val pi = android.app.PendingIntent.getActivity(
+                        this,
+                        reqCode++,
+                        Intent(this, CredentialProviderAuthActivity::class.java).apply {
+                            action = ACTION_PICK_PASSWORD
+                        },
+                        android.app.PendingIntent.FLAG_MUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                    )
+                    responseBuilder.addCredentialEntry(
+                        PasswordCredentialEntry.Builder(
+                            this,
+                            "Choose login from Keystone",
+                            pi,
+                            lastPwdOpt
+                        ).setDisplayName("Keystone Vault").setIcon(icon).build()
+                    )
                 }
                 PendingIntentHandler.setBeginGetCredentialResponse(
                     resultIntent,
@@ -532,6 +711,7 @@ class CredentialProviderAuthActivity : FragmentActivity() {
         const val ACTION_CREATE_PASSKEY = "com.example.action.CREATE_PASSKEY"
         const val ACTION_SIGN_PASSKEY = "com.example.action.SIGN_PASSKEY"
         const val ACTION_GET_PASSWORD = "com.example.action.GET_PASSWORD"
+        const val ACTION_PICK_PASSWORD = "com.example.action.PICK_PASSWORD"
         const val EXTRA_ENTRY_ID = "extra_entry_id"
     }
 }
@@ -560,100 +740,299 @@ private fun QuickUnlockSurface(
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Column(
+            Surface(
                 modifier = Modifier.widthIn(max = 460.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Lock,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.headlineSmall
-                )
-                Spacer(modifier = Modifier.height(20.dp))
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(
+                        imageVector = if (showBiometricButton) Icons.Rounded.Fingerprint else Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(32.dp)
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.headlineSmall
+                    )
+                    Spacer(modifier = Modifier.height(20.dp))
 
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("Master password") },
-                    singleLine = true,
-                    visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        imeAction = ImeAction.Done
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onDone = {
-                            if (password.isNotEmpty()) {
+                    if (showBiometricButton) {
+                        Button(
+                            onClick = onBiometricClick,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("overlay_biometric_button")
+                        ) {
+                            Icon(Icons.Rounded.Fingerprint, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Unlock with Biometrics")
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
+
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("Master password") },
+                        singleLine = true,
+                        textStyle = MonospacePasswordStyle,
+                        shape = RoundedCornerShape(8.dp),
+                        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                if (password.isNotEmpty()) {
+                                    val chars = password.toCharArray()
+                                    password = ""
+                                    onUnlockWithPassword(chars)
+                                }
+                            }
+                        ),
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { visible = !visible },
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Icon(
+                                    imageVector = if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (visible) "Hide master password" else "Show master password"
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("overlay_master_password_input")
+                    )
+
+                    if (!errorMessage.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = errorMessage,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    if (showBiometricButton) {
+                        OutlinedButton(
+                            onClick = {
                                 val chars = password.toCharArray()
                                 password = ""
                                 onUnlockWithPassword(chars)
-                            }
+                            },
+                            enabled = password.isNotEmpty(),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("overlay_unlock_button")
+                        ) {
+                            Text("Unlock with Password")
                         }
-                    ),
-                    trailingIcon = {
-                        IconButton(onClick = { visible = !visible }) {
-                            Icon(
-                                imageVector = if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                contentDescription = if (visible) "Hide master password" else "Show master password"
-                            )
+                    } else {
+                        Button(
+                            onClick = {
+                                val chars = password.toCharArray()
+                                password = ""
+                                onUnlockWithPassword(chars)
+                            },
+                            enabled = password.isNotEmpty(),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("overlay_unlock_button")
+                        ) {
+                            Text("Unlock Vault")
                         }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("overlay_master_password_input")
-                )
+                    }
 
-                if (!errorMessage.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = errorMessage,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                Button(
-                    onClick = {
-                        val chars = password.toCharArray()
-                        password = ""
-                        onUnlockWithPassword(chars)
-                    },
-                    enabled = password.isNotEmpty(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("overlay_unlock_button")
-                ) {
-                    Text("Unlock Vault")
-                }
-
-                if (showBiometricButton) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = onBiometricClick,
-                        modifier = Modifier.fillMaxWidth()
+                    TextButton(
+                        onClick = onCancel,
+                        modifier = Modifier.minimumInteractiveComponentSize()
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Fingerprint,
-                            contentDescription = null
+                        Text("Cancel")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutofillCredentialPickerSurface(
+    targetLabel: String,
+    entries: List<VaultEntryEntity>,
+    onSelectEntry: (VaultEntryEntity, rememberLink: Boolean) -> Unit,
+    onCancel: () -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    var rememberLink by remember { mutableStateOf(true) }
+
+    val filtered = remember(entries, query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) entries
+        else entries.filter {
+            it.title.lowercase().contains(q) ||
+                it.username.lowercase().contains(q) ||
+                it.webDomain.lowercase().contains(q)
+        }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+                .padding(horizontal = 20.dp, vertical = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Column(modifier = Modifier.widthIn(max = 560.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Choose Login",
+                            style = MaterialTheme.typography.headlineSmall
                         )
-                        Spacer(modifier = Modifier.height(0.dp).padding(start = 8.dp))
-                        Text("Use Biometrics")
+                        Text(
+                            text = targetLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    TextButton(
+                        onClick = onCancel,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Text("Cancel")
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = onCancel,
+                Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search vault logins") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { rememberLink = !rememberLink }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Cancel")
+                    Checkbox(
+                        checked = rememberLink,
+                        onCheckedChange = { rememberLink = it }
+                    )
+                    Text(
+                        text = "Link to $targetLabel for future autofill",
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                if (filtered.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "No matching logins found in your vault.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(20.dp)
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(filtered, key = { it.id }) { entry ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectEntry(entry, rememberLink) }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = entry.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val sub = entry.username.ifBlank { entry.webDomain }
+                                        if (sub.isNotBlank()) {
+                                            Text(
+                                                text = sub,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                        contentDescription = "Fill credential",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

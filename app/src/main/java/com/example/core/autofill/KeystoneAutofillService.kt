@@ -2,7 +2,6 @@ package com.example.core.autofill
 
 import android.annotation.SuppressLint
 import android.app.PendingIntent
-import android.app.assist.AssistStructure
 import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
@@ -35,6 +34,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * System-wide offline AutofillService replacing Google Password Manager on Android 8+.
@@ -42,6 +42,7 @@ import kotlinx.coroutines.launch
  * - Deterministic 4-tier AssistStructure classification
  * - Multi-screen login stitching via FillResponse clientState + SaveInfo.FLAG_SAVE_ON_ALL_VIEWS_INVISIBLE
  * - Inline keyboard suggestion chips on Android 11+ (API 30+)
+ * - Always-available "Choose from Keystone" interactive picker fallback when no exact match exists
  * - Offline SHA-256 package signing certificate + webDomain verification
  */
 class KeystoneAutofillService : AutofillService() {
@@ -225,21 +226,61 @@ class KeystoneAutofillService : AutofillService() {
     companion object {
         private const val KEY_STITCHED_USERNAME_IDS = "stitched_username_ids"
         private const val KEY_STITCHED_PASSWORD_IDS = "stitched_password_ids"
-        private const val MAX_DATASETS = 12
+        private const val KEY_STITCHED_OTP_IDS = "stitched_otp_ids"
+        private const val KEY_PACKAGE_NAME = "stitched_package_name"
+        private const val KEY_WEB_DOMAIN = "stitched_web_domain"
+        private const val MAX_DATASETS = 10
+        private val requestCounter = AtomicInteger(2000)
 
         fun mergeClientState(existing: Bundle?, parsed: ParsedAssistStructure): Bundle {
             val bundle = existing?.let { Bundle(it) } ?: Bundle()
-            val prevUserIds = existing?.getParcelableArrayList<AutofillId>(KEY_STITCHED_USERNAME_IDS)
-                ?: arrayListOf()
-            val prevPassIds = existing?.getParcelableArrayList<AutofillId>(KEY_STITCHED_PASSWORD_IDS)
-                ?: arrayListOf()
+            val prevUserIds = getParcelableIdList(existing, KEY_STITCHED_USERNAME_IDS)
+            val prevPassIds = getParcelableIdList(existing, KEY_STITCHED_PASSWORD_IDS)
+            val prevOtpIds = getParcelableIdList(existing, KEY_STITCHED_OTP_IDS)
 
             val mergedUsers = ArrayList((prevUserIds + parsed.usernameFields.map { it.autofillId }).distinct())
             val mergedPasses = ArrayList((prevPassIds + parsed.passwordFields.map { it.autofillId }).distinct())
+            val mergedOtps = ArrayList((prevOtpIds + parsed.otpFields.map { it.autofillId }).distinct())
 
             bundle.putParcelableArrayList(KEY_STITCHED_USERNAME_IDS, mergedUsers)
             bundle.putParcelableArrayList(KEY_STITCHED_PASSWORD_IDS, mergedPasses)
+            bundle.putParcelableArrayList(KEY_STITCHED_OTP_IDS, mergedOtps)
+            if (parsed.packageName.isNotBlank()) {
+                bundle.putString(KEY_PACKAGE_NAME, parsed.packageName)
+            }
+            if (!parsed.webDomain.isNullOrBlank()) {
+                bundle.putString(KEY_WEB_DOMAIN, parsed.webDomain)
+            }
             return bundle
+        }
+
+        fun reconstructFromClientState(clientState: Bundle?): ParsedAssistStructure? {
+            if (clientState == null) return null
+            val users = getParcelableIdList(clientState, KEY_STITCHED_USERNAME_IDS)
+                .map { ClassifiedField(autofillId = it, type = ClassifiedFieldType.USERNAME) }
+            val passes = getParcelableIdList(clientState, KEY_STITCHED_PASSWORD_IDS)
+                .map { ClassifiedField(autofillId = it, type = ClassifiedFieldType.PASSWORD) }
+            val otps = getParcelableIdList(clientState, KEY_STITCHED_OTP_IDS)
+                .map { ClassifiedField(autofillId = it, type = ClassifiedFieldType.OTP) }
+            val parsed = ParsedAssistStructure(
+                packageName = clientState.getString(KEY_PACKAGE_NAME).orEmpty(),
+                webDomain = clientState.getString(KEY_WEB_DOMAIN),
+                usernameFields = users,
+                passwordFields = passes,
+                otpFields = otps,
+                hasNewPasswordField = false
+            )
+            return parsed.takeIf { it.hasAnyCredentialFields }
+        }
+
+        @Suppress("DEPRECATION")
+        private fun getParcelableIdList(bundle: Bundle?, key: String): ArrayList<AutofillId> {
+            if (bundle == null) return arrayListOf()
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                bundle.getParcelableArrayList(key, AutofillId::class.java) ?: arrayListOf()
+            } else {
+                bundle.getParcelableArrayList(key) ?: arrayListOf()
+            }
         }
 
         fun buildLockedFillResponse(
@@ -250,18 +291,19 @@ class KeystoneAutofillService : AutofillService() {
         ): FillResponse {
             val ids = parsed.allCredentialIds.toTypedArray()
             val authIntent = Intent(context, AutofillAuthActivity::class.java).apply {
+                action = AutofillAuthActivity.ACTION_UNLOCK_FILL
                 putExtra(AutofillAuthActivity.EXTRA_CLIENT_STATE, clientState)
             }
             val pendingIntent = PendingIntent.getActivity(
                 context,
-                2001,
+                requestCounter.incrementAndGet(),
                 authIntent,
-                PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_MUTABLE
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
             )
             val presentation = buildDropdownPresentation(
                 context = context,
                 title = "Unlock Keystone",
-                subtitle = "Tap to unlock offline vault"
+                subtitle = "Biometric unlock for autofill"
             )
             val builder = FillResponse.Builder()
                 .setClientState(clientState)
@@ -287,81 +329,114 @@ class KeystoneAutofillService : AutofillService() {
             return builder.build()
         }
 
+        fun buildDatasetForEntry(
+            context: Context,
+            parsed: ParsedAssistStructure,
+            entry: VaultEntryEntity,
+            inlineRequest: InlineSuggestionsRequest?,
+            inlineIndex: Int
+        ): Dataset? {
+            val datasetBuilder = Dataset.Builder()
+            val title = entry.title.ifBlank { entry.webDomain.ifBlank { "Login" } }
+            val subtitle = entry.username.ifBlank { entry.webDomain.ifBlank { "Saved credential" } }
+            val dropdownView = buildDropdownPresentation(context, title, subtitle)
+            val inlinePres = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && inlineRequest != null) {
+                buildInlinePresentation(
+                    context = context,
+                    inlineRequest = inlineRequest,
+                    index = inlineIndex,
+                    title = title,
+                    subtitle = entry.username.takeIf { it.isNotBlank() }
+                )
+            } else {
+                null
+            }
+
+            var hasValue = false
+            parsed.usernameFields.forEach { field ->
+                if (entry.username.isNotBlank()) {
+                    setDatasetField(
+                        datasetBuilder,
+                        field.autofillId,
+                        AutofillValue.forText(entry.username),
+                        dropdownView,
+                        inlinePres
+                    )
+                    hasValue = true
+                }
+            }
+            parsed.passwordFields.forEach { field ->
+                if (entry.password.isNotBlank()) {
+                    setDatasetField(
+                        datasetBuilder,
+                        field.autofillId,
+                        AutofillValue.forText(entry.password),
+                        dropdownView,
+                        inlinePres
+                    )
+                    hasValue = true
+                }
+            }
+            if (entry.hasTotp()) {
+                val totp = TotpEngine.generateCode(
+                    secretBase32 = entry.totpSecret,
+                    digits = entry.totpDigits,
+                    periodSeconds = entry.totpPeriod,
+                    algorithm = entry.totpAlgorithm
+                )
+                if (totp != null) {
+                    parsed.otpFields.forEach { field ->
+                        setDatasetField(
+                            datasetBuilder,
+                            field.autofillId,
+                            AutofillValue.forText(totp.code),
+                            dropdownView,
+                            inlinePres
+                        )
+                        hasValue = true
+                    }
+                }
+            }
+
+            return if (hasValue) datasetBuilder.build() else null
+        }
+
         fun buildUnlockedFillResponse(
             context: Context,
             parsed: ParsedAssistStructure,
             entries: List<VaultEntryEntity>,
             clientState: Bundle,
-            inlineRequest: InlineSuggestionsRequest?
+            inlineRequest: InlineSuggestionsRequest?,
+            includePickerFallback: Boolean = true
         ): FillResponse? {
             val builder = FillResponse.Builder().setClientState(clientState)
             var datasetCount = 0
 
             entries.take(MAX_DATASETS).forEachIndexed { index, entry ->
-                val datasetBuilder = Dataset.Builder()
-                val title = entry.title.ifBlank { entry.webDomain.ifBlank { "Login" } }
-                val subtitle = entry.username.ifBlank { "Saved credential" }
-                val dropdownView = buildDropdownPresentation(context, title, subtitle)
-                val inlinePres = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && inlineRequest != null) {
-                    buildInlinePresentation(
-                        context = context,
-                        inlineRequest = inlineRequest,
-                        index = index,
-                        title = title,
-                        subtitle = entry.username.takeIf { it.isNotBlank() }
-                    )
-                } else {
-                    null
+                val dataset = buildDatasetForEntry(
+                    context = context,
+                    parsed = parsed,
+                    entry = entry,
+                    inlineRequest = inlineRequest,
+                    inlineIndex = index
+                )
+                if (dataset != null) {
+                    builder.addDataset(dataset)
+                    datasetCount++
                 }
+            }
 
-                var hasValue = false
-                parsed.usernameFields.forEach { field ->
-                    if (entry.username.isNotBlank()) {
-                        setDatasetField(
-                            datasetBuilder,
-                            field.autofillId,
-                            AutofillValue.forText(entry.username),
-                            dropdownView,
-                            inlinePres
-                        )
-                        hasValue = true
-                    }
-                }
-                parsed.passwordFields.forEach { field ->
-                    if (entry.password.isNotBlank()) {
-                        setDatasetField(
-                            datasetBuilder,
-                            field.autofillId,
-                            AutofillValue.forText(entry.password),
-                            dropdownView,
-                            inlinePres
-                        )
-                        hasValue = true
-                    }
-                }
-                if (entry.hasTotp()) {
-                    val totp = TotpEngine.generateCode(
-                        secretBase32 = entry.totpSecret,
-                        digits = entry.totpDigits,
-                        periodSeconds = entry.totpPeriod,
-                        algorithm = entry.totpAlgorithm
-                    )
-                    if (totp != null) {
-                        parsed.otpFields.forEach { field ->
-                            setDatasetField(
-                                datasetBuilder,
-                                field.autofillId,
-                                AutofillValue.forText(totp.code),
-                                dropdownView,
-                                inlinePres
-                            )
-                            hasValue = true
-                        }
-                    }
-                }
-
-                if (hasValue) {
-                    builder.addDataset(datasetBuilder.build())
+            if (includePickerFallback && parsed.allCredentialIds.isNotEmpty()) {
+                val pickerDataset = buildPickerDataset(
+                    context = context,
+                    parsed = parsed,
+                    clientState = clientState,
+                    inlineRequest = inlineRequest,
+                    inlineIndex = datasetCount,
+                    hasExistingMatches = datasetCount > 0
+                )
+                if (pickerDataset != null) {
+                    builder.addDataset(pickerDataset)
                     datasetCount++
                 }
             }
@@ -374,15 +449,66 @@ class KeystoneAutofillService : AutofillService() {
             }
         }
 
+        private fun buildPickerDataset(
+            context: Context,
+            parsed: ParsedAssistStructure,
+            clientState: Bundle,
+            inlineRequest: InlineSuggestionsRequest?,
+            inlineIndex: Int,
+            hasExistingMatches: Boolean
+        ): Dataset? {
+            val ids = parsed.allCredentialIds
+            if (ids.isEmpty()) return null
+
+            val title = if (hasExistingMatches) "More from Keystone…" else "Fill with Keystone"
+            val subtitle = parsed.webDomain?.takeIf { it.isNotBlank() }
+                ?: resolveAppLabel(context, parsed.packageName)
+
+            val pickerIntent = Intent(context, AutofillAuthActivity::class.java).apply {
+                action = AutofillAuthActivity.ACTION_PICK_CREDENTIAL
+                putExtra(AutofillAuthActivity.EXTRA_CLIENT_STATE, clientState)
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                requestCounter.incrementAndGet(),
+                pickerIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            )
+
+            val dropdownView = buildDropdownPresentation(context, title, subtitle)
+            val inlinePres = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && inlineRequest != null) {
+                buildInlinePresentation(
+                    context = context,
+                    inlineRequest = inlineRequest,
+                    index = inlineIndex,
+                    title = title,
+                    subtitle = null
+                )
+            } else {
+                null
+            }
+
+            val datasetBuilder = Dataset.Builder()
+            datasetBuilder.setAuthentication(pendingIntent.intentSender)
+            ids.forEach { id ->
+                setDatasetField(
+                    datasetBuilder = datasetBuilder,
+                    id = id,
+                    value = null,
+                    dropdownView = dropdownView,
+                    inlinePresentation = inlinePres
+                )
+            }
+            return runCatching { datasetBuilder.build() }.getOrNull()
+        }
+
         private fun attachSaveInfo(
             builder: FillResponse.Builder,
             parsed: ParsedAssistStructure,
             clientState: Bundle
         ) {
-            val stitchedUserIds = clientState.getParcelableArrayList<AutofillId>(KEY_STITCHED_USERNAME_IDS)
-                .orEmpty()
-            val stitchedPassIds = clientState.getParcelableArrayList<AutofillId>(KEY_STITCHED_PASSWORD_IDS)
-                .orEmpty()
+            val stitchedUserIds = getParcelableIdList(clientState, KEY_STITCHED_USERNAME_IDS)
+            val stitchedPassIds = getParcelableIdList(clientState, KEY_STITCHED_PASSWORD_IDS)
 
             val allSaveIds = (stitchedUserIds + stitchedPassIds).distinct()
             if (allSaveIds.isEmpty()) return
@@ -395,7 +521,6 @@ class KeystoneAutofillService : AutofillService() {
             val saveBuilder = SaveInfo.Builder(saveType, allSaveIds.toTypedArray())
 
             if (stitchedPassIds.isEmpty() && stitchedUserIds.isNotEmpty()) {
-                // Multi-screen login step 1: delay save until step 2 password screen finishes
                 var flags = SaveInfo.FLAG_SAVE_ON_ALL_VIEWS_INVISIBLE
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     flags = flags or SaveInfo.FLAG_DELAY_SAVE
@@ -411,7 +536,7 @@ class KeystoneAutofillService : AutofillService() {
         private fun setDatasetField(
             datasetBuilder: Dataset.Builder,
             id: AutofillId,
-            value: AutofillValue,
+            value: AutofillValue?,
             dropdownView: RemoteViews,
             inlinePresentation: InlinePresentation?
         ) {
@@ -442,24 +567,26 @@ class KeystoneAutofillService : AutofillService() {
             title: String,
             subtitle: String?
         ): InlinePresentation? {
-            val specs = inlineRequest.inlinePresentationSpecs
-            if (specs.isEmpty() || index >= inlineRequest.maxSuggestionCount) return null
-            val spec = specs.getOrElse(index) { specs.last() }
+            return runCatching {
+                val specs = inlineRequest.inlinePresentationSpecs
+                if (specs.isEmpty() || index >= inlineRequest.maxSuggestionCount) return@runCatching null
+                val spec = specs.getOrElse(index) { specs.last() }
 
-            val attributionIntent = PendingIntent.getActivity(
-                context,
-                3000 + index,
-                Intent(context, com.example.MainActivity::class.java),
-                PendingIntent.FLAG_IMMUTABLE
-            )
+                val attributionIntent = PendingIntent.getActivity(
+                    context,
+                    3000 + index,
+                    Intent(context, com.example.MainActivity::class.java),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
 
-            val contentBuilder = InlineSuggestionUi.newContentBuilder(attributionIntent)
-                .setTitle(title)
-                .setStartIcon(Icon.createWithResource(context, R.mipmap.ic_launcher_round))
-            if (!subtitle.isNullOrBlank()) {
-                contentBuilder.setSubtitle(subtitle)
-            }
-            return InlinePresentation(contentBuilder.build().slice, spec, false)
+                val contentBuilder = InlineSuggestionUi.newContentBuilder(attributionIntent)
+                    .setTitle(title)
+                    .setStartIcon(Icon.createWithResource(context, R.drawable.ic_keystone_inline))
+                if (!subtitle.isNullOrBlank()) {
+                    contentBuilder.setSubtitle(subtitle)
+                }
+                InlinePresentation(contentBuilder.build().slice, spec, false)
+            }.getOrNull()
         }
 
         private fun resolveAppLabel(context: Context, packageName: String): String {

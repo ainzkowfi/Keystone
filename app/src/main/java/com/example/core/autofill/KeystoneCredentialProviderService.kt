@@ -9,7 +9,6 @@ import android.os.OutcomeReceiver
 import androidx.annotation.RequiresApi
 import androidx.credentials.exceptions.ClearCredentialException
 import androidx.credentials.exceptions.CreateCredentialException
-import androidx.credentials.exceptions.CreateCredentialUnknownException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.GetCredentialUnknownException
 import androidx.credentials.provider.AuthenticationAction
@@ -35,8 +34,6 @@ import org.json.JSONObject
 
 /**
  * Android 14+ CredentialProviderService for offline Passkey (WebAuthn ES256) and Password credentials.
- * Relying parties execute the network WebAuthn exchange; Keystone performs only local key creation
- * and assertion signing inside the SQLCipher vault.
  */
 @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
 class KeystoneCredentialProviderService : CredentialProviderService() {
@@ -147,9 +144,12 @@ class KeystoneCredentialProviderService : CredentialProviderService() {
         val signingCert = callingPackage?.let {
             AppSignatureHelper.getPrimarySigningCertSha256(this, it)
         }
-        val icon = Icon.createWithResource(this, R.mipmap.ic_launcher_round)
+        val icon = Icon.createWithResource(this, R.drawable.ic_keystone_inline)
 
         var reqCode = 4300
+        var hasPasswordEntries = false
+        var passwordOption: BeginGetPasswordOption? = null
+
         for (option in request.beginGetCredentialOptions) {
             when (option) {
                 is BeginGetPublicKeyCredentialOption -> {
@@ -184,6 +184,7 @@ class KeystoneCredentialProviderService : CredentialProviderService() {
                 }
 
                 is BeginGetPasswordOption -> {
+                    passwordOption = option
                     val matches = repository.findMatchingAutofillEntries(
                         packageName = callingPackage,
                         signingCertSha256 = signingCert,
@@ -191,6 +192,7 @@ class KeystoneCredentialProviderService : CredentialProviderService() {
                     ).filter { it.password.isNotBlank() }
 
                     for (entry in matches) {
+                        hasPasswordEntries = true
                         val intent = Intent(this, CredentialProviderAuthActivity::class.java).apply {
                             action = CredentialProviderAuthActivity.ACTION_GET_PASSWORD
                             putExtra(CredentialProviderAuthActivity.EXTRA_ENTRY_ID, entry.id)
@@ -215,6 +217,30 @@ class KeystoneCredentialProviderService : CredentialProviderService() {
                 }
             }
         }
+
+        if (passwordOption != null && !hasPasswordEntries) {
+            val pickIntent = Intent(this, CredentialProviderAuthActivity::class.java).apply {
+                action = CredentialProviderAuthActivity.ACTION_PICK_PASSWORD
+            }
+            val pi = PendingIntent.getActivity(
+                this,
+                reqCode++,
+                pickIntent,
+                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            builder.addCredentialEntry(
+                PasswordCredentialEntry.Builder(
+                    context = this,
+                    username = "Choose login from Keystone",
+                    pendingIntent = pi,
+                    beginGetPasswordOption = passwordOption
+                )
+                    .setDisplayName("Keystone Vault")
+                    .setIcon(icon)
+                    .build()
+            )
+        }
+
         return builder.build()
     }
 }
